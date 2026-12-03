@@ -14,7 +14,9 @@ export interface AppOptions {
 export function createApp(options: AppOptions = {}) {
   const app = express();
 
-  app.set('trust proxy', 1);
+  // Never blindly trust X-Forwarded-For; client IP resolution is handled
+  // explicitly via resolveClientIp() only when INTERNAL_PROXY_SECRET is verified.
+  app.set('trust proxy', false);
   app.use(helmet());
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());

@@ -3,6 +3,7 @@ import argon2 from 'argon2';
 import rateLimit from 'express-rate-limit';
 import { Prisma, Role } from '@prisma/client';
 import { z } from 'zod';
+import { resolveClientIp } from '../lib/client-ip.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -48,6 +49,7 @@ export function createAuthRouter(options: AuthRouterOptions = {}): Router {
     max: options.rateLimitMax ?? 15,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: (req) => resolveClientIp(req),
     handler: (_req, _res, next) => {
       next(
         new AppError(
@@ -102,6 +104,13 @@ export function createAuthRouter(options: AuthRouterOptions = {}): Router {
           throw err;
         });
 
+      const previousSessionId = verifySignedSessionCookie(
+        req.cookies?.[SESSION_COOKIE_NAME] as string | undefined,
+      );
+      if (previousSessionId) {
+        await deleteSession(previousSessionId);
+      }
+
       const sessionId = await createSession(user.id, user.role);
       setSessionCookie(res, sessionId);
 
@@ -134,6 +143,14 @@ export function createAuthRouter(options: AuthRouterOptions = {}): Router {
       const validPassword = await argon2.verify(user.passwordHash, data.password);
       if (!validPassword) {
         throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+      }
+
+      // Always rotate session on login: delete any prior session and issue a brand-new session ID
+      const previousSessionId = verifySignedSessionCookie(
+        req.cookies?.[SESSION_COOKIE_NAME] as string | undefined,
+      );
+      if (previousSessionId) {
+        await deleteSession(previousSessionId);
       }
 
       const sessionId = await createSession(user.id, user.role);

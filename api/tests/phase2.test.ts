@@ -1,8 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { env } from '../src/config/env.js';
+import { INTERNAL_PROXY_HEADER } from '../src/lib/client-ip.js';
 import { prisma } from '../src/lib/prisma.js';
 import { redis } from '../src/lib/redis.js';
+import { assertSafeSeedEnvironment, runSeed } from '../prisma/seed.js';
 
 const createdEmails: string[] = [];
 
@@ -241,5 +244,129 @@ describe('Phase 2: Authentication and Security', () => {
       });
     expect(blocked.status).toBe(429);
     expect(blocked.body.error.code).toBe('RATE_LIMITED');
+  });
+
+  it('cannot bypass rate limiting with a fake X-Forwarded-For header', async () => {
+    const limitedApp = createApp();
+    const agent = request.agent(limitedApp);
+    const csrfToken = await getCsrf(agent);
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await agent
+        .post('/api/auth/login')
+        .set('x-csrf-token', csrfToken)
+        .set('x-forwarded-for', `198.51.100.${i + 1}`)
+        .send({
+          email: 'spoof-test@example.com',
+          password: 'WrongPassword123!',
+        });
+      expect(res.status).toBe(401);
+    }
+
+    const blocked = await agent
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .set('x-forwarded-for', '203.0.113.99')
+      .send({
+        email: 'spoof-test@example.com',
+        password: 'WrongPassword123!',
+      });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('RATE_LIMITED');
+  });
+
+  it('isolates rate limits per client IP behind the Next.js proxy and blocks leftmost XFF spoofing', async () => {
+    const proxiedApp = createApp();
+    const agentA = request.agent(proxiedApp);
+    const csrfA = await getCsrf(agentA);
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await agentA
+        .post('/api/auth/login')
+        .set('x-csrf-token', csrfA)
+        .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+        .set('x-forwarded-for', '203.0.113.10')
+        .send({
+          email: 'proxy-user-a@example.com',
+          password: 'WrongPassword123!',
+        });
+      expect(res.status).toBe(401);
+    }
+
+    // User A is now rate-limited, even if they prepend a fake IP on the left
+    const userABlocked = await agentA
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfA)
+      .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+      .set('x-forwarded-for', '198.51.100.77, 203.0.113.10')
+      .send({
+        email: 'proxy-user-a@example.com',
+        password: 'WrongPassword123!',
+      });
+    expect(userABlocked.status).toBe(429);
+
+    // User B behind the same Next.js proxy has their own bucket and is NOT blocked
+    const agentB = request.agent(proxiedApp);
+    const csrfB = await getCsrf(agentB);
+    const userBAttempt = await agentB
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfB)
+      .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+      .set('x-forwarded-for', '203.0.113.20')
+      .send({
+        email: 'proxy-user-b@example.com',
+        password: 'WrongPassword123!',
+      });
+    expect(userBAttempt.status).toBe(401);
+  });
+
+  it('always issues a new session ID on login and invalidates the previous session', async () => {
+    const agent = request.agent(app);
+    const csrfToken = await getCsrf(agent);
+    const email = `rotate-${Date.now()}@example.com`;
+    createdEmails.push(email);
+
+    await agent
+      .post('/api/auth/register')
+      .set('x-csrf-token', csrfToken)
+      .send({
+        name: 'Session Rotate User',
+        email,
+        password: 'StrongPassword123!',
+        role: 'CUSTOMER',
+      });
+
+    const login1 = await agent
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .send({ email, password: 'StrongPassword123!' });
+    expect(login1.status).toBe(200);
+    const sid1 = (login1.headers['set-cookie'] as unknown as string[])
+      .find((c) => c.startsWith('apb_sid='))!
+      .split(';')[0];
+
+    const login2 = await agent
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .send({ email, password: 'StrongPassword123!' });
+    expect(login2.status).toBe(200);
+    const sid2 = (login2.headers['set-cookie'] as unknown as string[])
+      .find((c) => c.startsWith('apb_sid='))!
+      .split(';')[0];
+
+    expect(sid2).not.toBe(sid1);
+
+    // Old session ID must no longer work
+    const oldCheck = await request(app).get('/api/auth/me').set('Cookie', sid1);
+    expect(oldCheck.status).toBe(401);
+
+    // New session ID must work
+    const newCheck = await request(app).get('/api/auth/me').set('Cookie', sid2);
+    expect(newCheck.status).toBe(200);
+  });
+
+  it('refuses to seed demo accounts with known passwords in production', async () => {
+    expect(() => assertSafeSeedEnvironment('production')).toThrow(/production/i);
+    await expect(runSeed(prisma, 'production')).rejects.toThrow(/production/i);
   });
 });

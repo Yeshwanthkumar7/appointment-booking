@@ -18,6 +18,10 @@ const envSchema = z.object({
   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
   SESSION_SECRET: z.string().min(16, 'SESSION_SECRET must be at least 16 characters'),
   CSRF_SECRET: z.string().min(16, 'CSRF_SECRET must be at least 16 characters'),
+  INTERNAL_PROXY_SECRET: z
+    .string()
+    .min(16, 'INTERNAL_PROXY_SECRET must be at least 16 characters'),
+  TRUSTED_PROXY_IPS: z.string().default(''),
 });
 
 const parsed = envSchema.safeParse(process.env);
