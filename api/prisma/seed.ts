@@ -102,6 +102,84 @@ export async function runSeed(prismaClient: PrismaClient, nodeEnv = process.env.
     });
   }
 
+  const existingLegacy = await prismaClient.service.findFirst({
+    where: { businessId: business.id, name: 'Legacy Express Trim' },
+  });
+
+  if (!existingLegacy) {
+    await prismaClient.service.create({
+      data: {
+        businessId: business.id,
+        name: 'Legacy Express Trim',
+        durationMin: 15,
+        price: 250,
+        active: false,
+      },
+    });
+  }
+
+  // Second demo business (Clinic) for directory browsing & cross-business testing
+  const clinicOwner = await prismaClient.user.upsert({
+    where: { email: 'clinic-owner@bookflow.local' },
+    update: { name: 'Dr. Kavita Nair', role: Role.OWNER },
+    create: {
+      name: 'Dr. Kavita Nair',
+      email: 'clinic-owner@bookflow.local',
+      passwordHash: demoPasswordHash,
+      role: Role.OWNER,
+    },
+  });
+
+  const clinicBusiness = await prismaClient.business.upsert({
+    where: { ownerId: clinicOwner.id },
+    update: {
+      name: 'Apex Care Clinic',
+      slug: 'apex-care-clinic',
+      timezone: 'Asia/Kolkata',
+      category: 'Clinic',
+      description: 'General medicine and preventive health consultations.',
+    },
+    create: {
+      ownerId: clinicOwner.id,
+      name: 'Apex Care Clinic',
+      slug: 'apex-care-clinic',
+      timezone: 'Asia/Kolkata',
+      category: 'Clinic',
+      description: 'General medicine and preventive health consultations.',
+    },
+  });
+
+  const clinicService = await prismaClient.service.findFirst({
+    where: { businessId: clinicBusiness.id, name: 'General Consultation' },
+  });
+
+  if (!clinicService) {
+    await prismaClient.service.create({
+      data: {
+        businessId: clinicBusiness.id,
+        name: 'General Consultation',
+        durationMin: 30,
+        price: 800,
+        active: true,
+      },
+    });
+  }
+
+  const clinicAvailCount = await prismaClient.availability.count({
+    where: { businessId: clinicBusiness.id },
+  });
+
+  if (clinicAvailCount === 0) {
+    await prismaClient.availability.createMany({
+      data: [1, 2, 3, 4, 5].map((weekday) => ({
+        businessId: clinicBusiness.id,
+        weekday,
+        startTime: '10:00',
+        endTime: '17:00',
+      })),
+    });
+  }
+
   const existingAvailability = await prismaClient.availability.count({
     where: { businessId: business.id },
   });
