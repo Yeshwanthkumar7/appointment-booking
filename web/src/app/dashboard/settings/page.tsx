@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { OwnerShell } from '@/components/OwnerShell';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -21,35 +21,38 @@ export default function OwnerSettingsPage() {
   const [category, setCategory] = useState('Salon');
   const [description, setDescription] = useState('');
 
-  const loadBusiness = useCallback(async () => {
-    if (!user || user.role !== 'OWNER') return;
-    setLoading(true);
-    try {
-      const data = await apiFetch<{ business: Business }>('/api/businesses/me');
-      const b = data.business;
-      setExistingBusiness(b);
-      setName(b.name);
-      setSlug(b.slug);
-      setTimezone(b.timezone);
-      setCategory(b.category ?? 'Salon');
-      setDescription(b.description ?? '');
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setExistingBusiness(null);
-      } else {
-        setNotice({
-          type: 'error',
-          message: err instanceof ApiError ? err.message : 'Unable to load settings',
-        });
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
-
   useEffect(() => {
-    void loadBusiness();
-  }, [loadBusiness]);
+    if (!user || user.role !== 'OWNER') return;
+    let active = true;
+    apiFetch<{ business: Business }>('/api/businesses/me')
+      .then((data) => {
+        if (!active) return;
+        const b = data.business;
+        setExistingBusiness(b);
+        setName(b.name);
+        setSlug(b.slug);
+        setTimezone(b.timezone);
+        setCategory(b.category ?? 'Salon');
+        setDescription(b.description ?? '');
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setExistingBusiness(null);
+        } else {
+          setNotice({
+            type: 'error',
+            message: err instanceof ApiError ? err.message : 'Unable to load settings',
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   function handleNameChange(value: string) {
     setName(value);

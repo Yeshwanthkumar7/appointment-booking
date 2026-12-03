@@ -40,6 +40,12 @@ export default function MyBookingsPage() {
   const [reschedSlotsError, setReschedSlotsError] = useState<string | null>(null);
   const [selectedNewSlot, setSelectedNewSlot] = useState<AvailableSlot | null>(null);
   const [rescheduling, setRescheduling] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -62,12 +68,27 @@ export default function MyBookingsPage() {
   }, [user]);
 
   useEffect(() => {
-    if (user?.role === 'CUSTOMER') {
-      void loadBookings();
-    } else if (!authLoading) {
-      setLoading(false);
-    }
-  }, [user, authLoading, loadBookings]);
+    if (user?.role !== 'CUSTOMER') return;
+    let active = true;
+    apiFetch<{ bookings: Booking[] }>('/api/bookings')
+      .then((data) => {
+        if (active) {
+          setBookings(data.bookings);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof ApiError ? err.message : 'Unable to load bookings');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const loadRescheduleSlots = useCallback(async (booking: Booking, date: string) => {
     if (!date) return;
@@ -229,7 +250,7 @@ export default function MyBookingsPage() {
         ))}
       </div>
 
-      {loading ? (
+      {loading && user?.role === 'CUSTOMER' ? (
         <div className="mt-6 space-y-4" aria-busy="true">
           {[1, 2].map((n) => (
             <div key={n} className="h-32 animate-pulse rounded-2xl bg-slate-200" />
@@ -263,7 +284,7 @@ export default function MyBookingsPage() {
         <div className="mt-6 space-y-4">
           {filteredBookings.map((booking) => {
             const withinCutoff =
-              new Date(booking.startsAt).getTime() - Date.now() < TWO_HOURS_MS;
+              new Date(booking.startsAt).getTime() - nowMs < TWO_HOURS_MS;
             const canModify = booking.status === 'confirmed' && !withinCutoff;
 
             return (

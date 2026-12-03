@@ -31,30 +31,37 @@ export default function OwnerDashboardPage() {
 
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
-
-  const loadBusiness = useCallback(async () => {
-    if (!user || user.role !== 'OWNER') return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiFetch<{ business: Business }>('/api/businesses/me');
-      setBusiness(data.business);
-      setMissingBusiness(false);
-      setSelectedDate((prev) => prev || getTodayInTimezone(data.business.timezone));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setMissingBusiness(true);
-        setLoading(false);
-      } else {
-        setError(err instanceof ApiError ? err.message : 'Unable to load business');
-        setLoading(false);
-      }
-    }
-  }, [user]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    void loadBusiness();
-  }, [loadBusiness]);
+    const id = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!user || user.role !== 'OWNER') return;
+    let active = true;
+    apiFetch<{ business: Business }>('/api/businesses/me')
+      .then((data) => {
+        if (!active) return;
+        setBusiness(data.business);
+        setMissingBusiness(false);
+        setError(null);
+        setSelectedDate((prev) => prev || getTodayInTimezone(data.business.timezone));
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setMissingBusiness(true);
+        } else {
+          setError(err instanceof ApiError ? err.message : 'Unable to load business');
+        }
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const weekDates = useMemo(
     () => (selectedDate ? getWeekDates(selectedDate) : []),
@@ -87,10 +94,32 @@ export default function OwnerDashboardPage() {
   }, [business, selectedDate, viewMode, weekDates]);
 
   useEffect(() => {
-    if (business && selectedDate) {
-      void loadScheduleBookings();
-    }
-  }, [business, selectedDate, viewMode, loadScheduleBookings]);
+    if (!business || !selectedDate) return;
+    let active = true;
+    const url =
+      viewMode === 'day'
+        ? `/api/bookings?date=${encodeURIComponent(selectedDate)}`
+        : `/api/bookings?from=${encodeURIComponent(`${addDaysToDateString(weekDates[0], -1)}T00:00:00.000Z`)}&to=${encodeURIComponent(`${addDaysToDateString(weekDates[6], 2)}T00:00:00.000Z`)}`;
+
+    apiFetch<{ bookings: Booking[] }>(url)
+      .then((data) => {
+        if (active) {
+          setBookings(data.bookings);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof ApiError ? err.message : 'Unable to load bookings');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [business, selectedDate, viewMode, weekDates]);
 
   async function handleComplete(booking: Booking) {
     setBusyBookingId(booking.id);
@@ -296,7 +325,7 @@ export default function OwnerDashboardPage() {
               ) : (
                 <div className="space-y-3">
                   {bookings.map((b) => {
-                    const ended = Date.now() >= new Date(b.endsAt).getTime();
+                    const ended = nowMs >= new Date(b.endsAt).getTime();
                     const busy = busyBookingId === b.id;
                     return (
                       <article

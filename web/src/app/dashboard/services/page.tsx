@@ -50,8 +50,30 @@ export default function OwnerServicesPage() {
   }, [user]);
 
   useEffect(() => {
-    void loadBusiness();
-  }, [loadBusiness]);
+    if (!user || user.role !== 'OWNER') return;
+    let active = true;
+    apiFetch<{ business: Business }>('/api/businesses/me')
+      .then((data) => {
+        if (!active) return;
+        setBusiness(data.business);
+        setMissingBusiness(false);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setMissingBusiness(true);
+        } else {
+          setError(err instanceof ApiError ? err.message : 'Unable to load services');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   async function handleCreateService(e: React.FormEvent) {
     e.preventDefault();

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { OwnerShell } from '@/components/OwnerShell';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -17,37 +17,40 @@ export default function OwnerAvailabilityPage() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const loadBusiness = useCallback(async () => {
-    if (!user || user.role !== 'OWNER') return;
-    setLoading(true);
-    try {
-      const data = await apiFetch<{ business: Business }>('/api/businesses/me');
-      setBusiness(data.business);
-      setIntervals(
-        (data.business.availability ?? []).map((a) => ({
-          weekday: a.weekday,
-          startTime: a.startTime,
-          endTime: a.endTime,
-        })),
-      );
-      setMissingBusiness(false);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setMissingBusiness(true);
-      } else {
-        setNotice({
-          type: 'error',
-          message: err instanceof ApiError ? err.message : 'Unable to load working hours',
-        });
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
-
   useEffect(() => {
-    void loadBusiness();
-  }, [loadBusiness]);
+    if (!user || user.role !== 'OWNER') return;
+    let active = true;
+    apiFetch<{ business: Business }>('/api/businesses/me')
+      .then((data) => {
+        if (!active) return;
+        setBusiness(data.business);
+        setIntervals(
+          (data.business.availability ?? []).map((a) => ({
+            weekday: a.weekday,
+            startTime: a.startTime,
+            endTime: a.endTime,
+          })),
+        );
+        setMissingBusiness(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setMissingBusiness(true);
+        } else {
+          setNotice({
+            type: 'error',
+            message: err instanceof ApiError ? err.message : 'Unable to load working hours',
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   function addInterval(weekday: number) {
     setNotice(null);

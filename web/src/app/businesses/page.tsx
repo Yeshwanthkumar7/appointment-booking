@@ -35,8 +35,23 @@ export default function BusinessesPage() {
   }, []);
 
   useEffect(() => {
-    void loadBusinesses('', 'All');
-  }, [loadBusinesses]);
+    let active = true;
+    apiFetch<{ businesses: Business[] }>('/api/businesses')
+      .then((data) => {
+        if (active) setBusinesses(data.businesses);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof ApiError ? err.message : 'Failed to load businesses');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();

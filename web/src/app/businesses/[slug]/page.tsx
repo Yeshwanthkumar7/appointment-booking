@@ -46,34 +46,38 @@ function BusinessBookingView() {
   } | null>(null);
   const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
 
-  const loadBusiness = useCallback(async () => {
-    setBizLoading(true);
-    setBizError(null);
-    try {
-      const data = await apiFetch<{ business: Business }>(`/api/businesses/${slug}`);
-      const biz = data.business;
-      setBusiness(biz);
-
-      const services = biz.services ?? [];
-      const matchedService = services.find((s) => s.id === initialServiceId) ?? services[0];
-      if (matchedService) {
-        setSelectedServiceId(matchedService.id);
-      }
-
-      const todayLocal = getTodayInTimezone(biz.timezone);
-      const validInitialDate =
-        initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayLocal;
-      setSelectedDate(validInitialDate);
-    } catch (err) {
-      setBizError(err instanceof ApiError ? err.message : 'Unable to load business');
-    } finally {
-      setBizLoading(false);
-    }
-  }, [slug, initialServiceId, initialDate]);
-
   useEffect(() => {
-    void loadBusiness();
-  }, [loadBusiness]);
+    let active = true;
+    apiFetch<{ business: Business }>(`/api/businesses/${slug}`)
+      .then((data) => {
+        if (!active) return;
+        const biz = data.business;
+        setBusiness(biz);
+        setBizError(null);
+
+        const services = biz.services ?? [];
+        const matchedService = services.find((s) => s.id === initialServiceId) ?? services[0];
+        if (matchedService) {
+          setSelectedServiceId(matchedService.id);
+        }
+
+        const todayLocal = getTodayInTimezone(biz.timezone);
+        const validInitialDate =
+          initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayLocal;
+        setSelectedDate(validInitialDate);
+      })
+      .catch((err) => {
+        if (active) {
+          setBizError(err instanceof ApiError ? err.message : 'Unable to load business');
+        }
+      })
+      .finally(() => {
+        if (active) setBizLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, initialServiceId, initialDate]);
 
   const loadSlots = useCallback(
     async (serviceId: string, date: string) => {
@@ -113,11 +117,46 @@ function BusinessBookingView() {
   );
 
   useEffect(() => {
-    if (selectedServiceId && selectedDate) {
-      setSelectedSlot(null);
-      void loadSlots(selectedServiceId, selectedDate);
-    }
-  }, [selectedServiceId, selectedDate, loadSlots]);
+    if (!selectedServiceId || !selectedDate) return;
+    let active = true;
+    apiFetch<{ slots: AvailableSlot[] }>(
+      `/api/businesses/${slug}/slots?serviceId=${encodeURIComponent(selectedServiceId)}&date=${encodeURIComponent(selectedDate)}`,
+    )
+      .then((data) => {
+        if (!active) return;
+        setSlots(data.slots);
+        setSlotsError(null);
+
+        const slotToRestore = pendingRestoreSlotRef.current;
+        if (slotToRestore) {
+          pendingRestoreSlotRef.current = null;
+          const restored = data.slots.find(
+            (s) => new Date(s.startsAt).getTime() === new Date(slotToRestore).getTime(),
+          );
+          if (restored) {
+            setSelectedSlot(restored);
+          } else {
+            setBookingNotice({
+              type: 'conflict',
+              message:
+                'Your previously selected slot is no longer available. Please pick another open time below.',
+            });
+          }
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setSlots([]);
+          setSlotsError(err instanceof ApiError ? err.message : 'Unable to fetch open slots');
+        }
+      })
+      .finally(() => {
+        if (active) setSlotsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, selectedServiceId, selectedDate]);
 
   const selectedService = useMemo(
     () => (business?.services ?? []).find((s) => s.id === selectedServiceId) ?? null,
@@ -325,6 +364,8 @@ function BusinessBookingView() {
                     aria-checked={selected}
                     onClick={() => {
                       setSelectedServiceId(svc.id);
+                      setSelectedSlot(null);
+                      setSlotsLoading(true);
                       setBookingNotice(null);
                     }}
                     className={`w-full rounded-xl border p-3.5 text-left transition ${
@@ -359,6 +400,8 @@ function BusinessBookingView() {
                   value={selectedDate}
                   onChange={(e) => {
                     setSelectedDate(e.target.value);
+                    setSelectedSlot(null);
+                    setSlotsLoading(true);
                     setBookingNotice(null);
                   }}
                   className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
@@ -373,6 +416,8 @@ function BusinessBookingView() {
                   type="button"
                   onClick={() => {
                     setSelectedDate(d);
+                    setSelectedSlot(null);
+                    setSlotsLoading(true);
                     setBookingNotice(null);
                   }}
                   className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
