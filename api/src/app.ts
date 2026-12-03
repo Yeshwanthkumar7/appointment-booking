@@ -4,13 +4,23 @@ import helmet from 'helmet';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { verifyCsrf } from './middleware/csrf.js';
+import { createAuthRouter, type AuthRouterOptions } from './routes/auth.js';
 
-export function createApp() {
+export interface AppOptions {
+  authRateLimit?: AuthRouterOptions;
+}
+
+export function createApp(options: AppOptions = {}) {
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
+
+  // Enforce CSRF token validation on all state-changing /api requests
+  app.use('/api', verifyCsrf);
 
   app.get('/api/health', async (_req, res, next) => {
     try {
@@ -32,6 +42,8 @@ export function createApp() {
       next(err);
     }
   });
+
+  app.use('/api/auth', createAuthRouter(options.authRateLimit));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
