@@ -219,6 +219,22 @@ export async function runSeed(prismaClient: PrismaClient, nodeEnv = process.env.
         status: 'confirmed',
       },
     });
+
+    // Also add a past completed booking for dashboard history views
+    const pastDay = DateTime.now().setZone(business.timezone).minus({ days: 2 }).startOf('day');
+    const pastStart = pastDay.set({ hour: 11, minute: 0, second: 0, millisecond: 0 }).toUTC();
+    const pastEnd = pastStart.plus({ minutes: haircutService.durationMin });
+
+    await prismaClient.booking.create({
+      data: {
+        businessId: business.id,
+        serviceId: haircutService.id,
+        customerId: customer.id,
+        startsAt: pastStart.toJSDate(),
+        endsAt: pastEnd.toJSDate(),
+        status: 'completed',
+      },
+    });
   }
 
   return {

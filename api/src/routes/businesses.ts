@@ -4,7 +4,8 @@ import { IANAZone } from 'luxon';
 import { z } from 'zod';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireRole } from '../middleware/auth.js';
+import { computeOpenSlots, getLocalDayUtcBounds } from '../lib/slots.js';
+import { attachOptionalAuth, requireAuth, requireRole } from '../middleware/auth.js';
 
 const RESERVED_SLUGS = new Set(['me', 'new', 'edit', 'admin']);
 
@@ -207,7 +208,7 @@ export function createBusinessesRouter(): Router {
   // Public: view business by slug (active services + weekly availability)
   router.get('/:slug', async (req, res, next) => {
     try {
-      const slug = req.params.slug.trim().toLowerCase();
+      const slug = String(req.params.slug).trim().toLowerCase();
       const business = await prisma.business.findUnique({
         where: { slug },
         select: {
@@ -255,7 +256,7 @@ export function createBusinessesRouter(): Router {
   // Public: view weekly availability for a business
   router.get('/:slug/availability', async (req, res, next) => {
     try {
-      const slug = req.params.slug.trim().toLowerCase();
+      const slug = String(req.params.slug).trim().toLowerCase();
       const business = await prisma.business.findUnique({
         where: { slug },
         select: {
@@ -281,6 +282,110 @@ export function createBusinessesRouter(): Router {
         businessId: business.id,
         timezone: business.timezone,
         availability: business.availability,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public: get open 15-minute slots for a service and local date (YYYY-MM-DD)
+  const slotsQuerySchema = z.object({
+    serviceId: z.string().uuid('serviceId must be a valid UUID'),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be in YYYY-MM-DD format'),
+    excludeBookingId: z.string().uuid('excludeBookingId must be a valid UUID').optional(),
+  });
+
+  router.get('/:slug/slots', attachOptionalAuth, async (req, res, next) => {
+    try {
+      const slug = String(req.params.slug).trim().toLowerCase();
+      const query = slotsQuerySchema.parse(req.query);
+
+      const business = await prisma.business.findUnique({
+        where: { slug },
+        select: {
+          id: true,
+          ownerId: true,
+          timezone: true,
+          availability: {
+            select: {
+              weekday: true,
+              startTime: true,
+              endTime: true,
+            },
+          },
+        },
+      });
+
+      if (!business) {
+        throw new AppError(404, 'BUSINESS_NOT_FOUND', 'Business not found');
+      }
+
+      const service = await prisma.service.findFirst({
+        where: {
+          id: query.serviceId,
+          businessId: business.id,
+        },
+        select: {
+          id: true,
+          durationMin: true,
+          active: true,
+        },
+      });
+
+      if (!service) {
+        throw new AppError(404, 'SERVICE_NOT_FOUND', 'Service not found for this business');
+      }
+      if (!service.active) {
+        throw new AppError(400, 'SERVICE_INACTIVE', 'This service is inactive and cannot be booked');
+      }
+
+      // Only exclude a booking if the authenticated user owns that booking (or owns the business)
+      let authorizedExcludeId: string | undefined;
+      if (query.excludeBookingId && req.user) {
+        const bookingToExclude = await prisma.booking.findUnique({
+          where: { id: query.excludeBookingId },
+          select: { id: true, customerId: true, businessId: true },
+        });
+        if (
+          bookingToExclude &&
+          bookingToExclude.businessId === business.id &&
+          (bookingToExclude.customerId === req.user.id || business.ownerId === req.user.id)
+        ) {
+          authorizedExcludeId = bookingToExclude.id;
+        }
+      }
+
+      const { dayStartUtc, dayEndUtc } = getLocalDayUtcBounds(query.date, business.timezone);
+
+      const confirmedBookings = await prisma.booking.findMany({
+        where: {
+          businessId: business.id,
+          status: 'confirmed',
+          startsAt: { lt: dayEndUtc },
+          endsAt: { gt: dayStartUtc },
+        },
+        select: {
+          id: true,
+          startsAt: true,
+          endsAt: true,
+        },
+      });
+
+      const slots = computeOpenSlots({
+        date: query.date,
+        timezone: business.timezone,
+        durationMin: service.durationMin,
+        availability: business.availability,
+        confirmedBookings,
+        excludeBookingId: authorizedExcludeId,
+      });
+
+      res.status(200).json({
+        businessId: business.id,
+        serviceId: service.id,
+        date: query.date,
+        timezone: business.timezone,
+        slots,
       });
     } catch (err) {
       next(err);

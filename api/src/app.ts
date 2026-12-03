@@ -7,6 +7,7 @@ import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { verifyCsrf } from './middleware/csrf.js';
 import { createAuthRouter, type AuthRouterOptions } from './routes/auth.js';
 import { createAvailabilityRouter } from './routes/availability.js';
+import { createBookingsRouter } from './routes/bookings.js';
 import { createBusinessesRouter } from './routes/businesses.js';
 import { createServicesRouter } from './routes/services.js';
 
@@ -52,6 +53,7 @@ export function createApp(options: AppOptions = {}) {
   app.use('/api/businesses', createBusinessesRouter());
   app.use('/api/services', createServicesRouter());
   app.use('/api/availability', createAvailabilityRouter());
+  app.use('/api/bookings', createBookingsRouter());
 
   app.use(notFoundHandler);
   app.use(errorHandler);
