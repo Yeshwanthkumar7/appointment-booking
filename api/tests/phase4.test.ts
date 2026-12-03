@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import request from 'supertest';
 import { DateTime } from 'luxon';
 import { createApp } from '../src/app.js';
+import { closeEmailQueue } from '../src/lib/email-queue.js';
 import { prisma } from '../src/lib/prisma.js';
 import { redis } from '../src/lib/redis.js';
 
@@ -118,6 +119,7 @@ describe('Phase 4: Slot Calculation & Booking Lifecycle', () => {
         where: { email: { in: createdEmails } },
       });
     }
+    await closeEmailQueue();
     await prisma.$disconnect();
     if (redis.status !== 'end') {
       await redis.quit().catch(() => undefined);

@@ -9,6 +9,8 @@
   "scripts": {
     "dev:api": "npm run dev --workspace=api",
     "dev:web": "npm run dev --workspace=web",
+    "dev:worker": "npm run worker --workspace=api",
+    "start:worker": "npm run worker:start --workspace=api",
     "build": "npm run build --workspace=api && npm run build --workspace=web",
     "test": "npm run test --workspace=api",
     "lint": "npm run lint --workspace=web && npm run typecheck --workspace=api",

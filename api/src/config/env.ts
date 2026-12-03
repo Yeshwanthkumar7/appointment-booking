@@ -22,6 +22,8 @@ const envSchema = z.object({
     .string()
     .min(16, 'INTERNAL_PROXY_SECRET must be at least 16 characters'),
   TRUSTED_PROXY_IPS: z.string().default(''),
+  MAIL_FROM: z.string().default('BookFlow <noreply@bookflow.local>'),
+  MAIL_TRANSPORT: z.enum(['console']).default('console'),
 });
 
 const parsed = envSchema.safeParse(process.env);

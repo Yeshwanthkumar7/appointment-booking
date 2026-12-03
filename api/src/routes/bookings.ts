@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { BookingStatus, Prisma, Role } from '@prisma/client';
 import { z } from 'zod';
+import {
+  enqueueBookingCancellation,
+  enqueueBookingConfirmation,
+  enqueueBookingRescheduled,
+} from '../lib/email-queue.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { getLocalDayUtcBounds, validateSlotWithinSchedule } from '../lib/slots.js';
@@ -257,6 +262,8 @@ export function createBookingsRouter(): Router {
           throw err;
         });
 
+      await enqueueBookingConfirmation(booking.id, booking.startsAt);
+
       res.status(201).json({ booking });
     } catch (err) {
       next(err);
@@ -360,6 +367,8 @@ export function createBookingsRouter(): Router {
           throw err;
         });
 
+      await enqueueBookingRescheduled(booking.id, booking.startsAt);
+
       res.status(200).json({ booking });
     } catch (err) {
       next(err);
@@ -422,6 +431,8 @@ export function createBookingsRouter(): Router {
           include: bookingInclude,
         });
       });
+
+      await enqueueBookingCancellation(booking.id);
 
       res.status(200).json({ booking });
     } catch (err) {

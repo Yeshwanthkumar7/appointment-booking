@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { closeEmailQueue } from './lib/email-queue.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
 
@@ -12,6 +13,7 @@ const server = app.listen(env.PORT, () => {
 async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}, shutting down gracefully...`);
   server.close(async () => {
+    await closeEmailQueue();
     await prisma.$disconnect();
     if (redis.status !== 'end') {
       await redis.quit().catch(() => undefined);
