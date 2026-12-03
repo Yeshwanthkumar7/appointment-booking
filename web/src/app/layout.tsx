@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
+import { AuthProvider } from '@/components/AuthProvider';
+import { Navbar } from '@/components/Navbar';
 import './globals.css';
 
 export const metadata: Metadata = {
   title: 'BookFlow — Appointment Booking Platform',
-  description: 'Appointment booking for salons, clinics, and tutors.',
+  description: 'Online appointment scheduling for salons, clinics, and tutors.',
 };
 
 export default function RootLayout({
@@ -14,7 +16,15 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
-        {children}
+        <AuthProvider>
+          <div className="flex min-h-screen flex-col">
+            <Navbar />
+            <main className="flex-1">{children}</main>
+            <footer className="border-t border-slate-200 bg-white py-6 text-center text-xs text-slate-500">
+              BookFlow Appointment Platform · Salons, Clinics &amp; Tutors
+            </footer>
+          </div>
+        </AuthProvider>
       </body>
     </html>
   );
