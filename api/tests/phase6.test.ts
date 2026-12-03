@@ -8,6 +8,7 @@ import {
   getEmailQueue,
   reminderJobId,
 } from '../src/lib/email-queue.js';
+import { startApiRuntime } from '../src/lib/runtime.js';
 import { processEmailJob, recoverDueReminders, startEmailWorker } from '../src/lib/email-worker.js';
 import {
   consoleEmailTransport,
@@ -387,5 +388,67 @@ describe('Phase 6: Email Notifications & BullMQ Worker', () => {
 
     expect(res.status).toBe(201);
     expect(Date.now() - startMs).toBeLessThan(3500);
+  });
+
+  it('keeps separate worker as default and runs embedded worker with graceful shutdown when RUN_WORKER=true', async () => {
+    const defaultRuntime = await startApiRuntime({
+      port: 0,
+      runWorker: false,
+      disconnectOnShutdown: false,
+    });
+    try {
+      expect(defaultRuntime.workerHandle).toBeNull();
+      expect(defaultRuntime.server.listening).toBe(true);
+    } finally {
+      await defaultRuntime.shutdown('SIGTERM');
+    }
+    expect(defaultRuntime.server.listening).toBe(false);
+
+    const delivered: RenderedEmail[] = [];
+    setEmailTransport({
+      async send(email) {
+        delivered.push(email);
+      },
+    });
+
+    await getEmailQueue().obliterate({ force: true });
+    const runtime = await startApiRuntime({
+      port: 0,
+      runWorker: true,
+      disconnectOnShutdown: false,
+    });
+
+    try {
+      expect(runtime.workerHandle).not.toBeNull();
+      expect(runtime.server.listening).toBe(true);
+
+      const address = runtime.server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+      expect(healthRes.status).toBe(200);
+
+      const booking = await prisma.booking.findFirst({
+        where: { businessId },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(booking).not.toBeNull();
+
+      await getEmailQueue().add('booking-confirmation', {
+        type: 'booking-confirmation',
+        bookingId: booking!.id,
+      });
+
+      const deadline = Date.now() + 4000;
+      while (delivered.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(delivered.some((e) => e.type === 'booking-confirmation' && e.bookingId === booking!.id)).toBe(true);
+    } finally {
+      await runtime.shutdown('SIGTERM');
+      // Calling shutdown a second time must be idempotent
+      await runtime.shutdown('SIGINT');
+    }
+
+    expect(runtime.server.listening).toBe(false);
   });
 });

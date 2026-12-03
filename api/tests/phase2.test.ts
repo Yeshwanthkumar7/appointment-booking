@@ -5,6 +5,7 @@ import { env, parseEnv } from '../src/config/env.js';
 import { INTERNAL_PROXY_HEADER, PROXY_CLIENT_IP_HEADER } from '../src/lib/client-ip.js';
 import { prisma } from '../src/lib/prisma.js';
 import { redis } from '../src/lib/redis.js';
+import { runProductionDemoSeed } from '../src/lib/demo-seed.js';
 import { assertSafeSeedEnvironment, runSeed } from '../prisma/seed.js';
 
 const createdEmails: string[] = [];
@@ -448,5 +449,117 @@ describe('Phase 2: Authentication and Security', () => {
       .set(PROXY_CLIENT_IP_HEADER, '203.0.113.99')
       .send({ email: 'direct-spoof@example.com', password: 'WrongPassword123!' });
     expect(directSpoof.status).toBe(401);
+  });
+
+  it('parses RUN_WORKER defaulting to false while allowing true and rejecting invalid values', () => {
+    const baseEnv = { ...process.env };
+    delete baseEnv.RUN_WORKER;
+    expect(parseEnv(baseEnv).RUN_WORKER).toBe(false);
+    expect(parseEnv({ ...baseEnv, RUN_WORKER: '' }).RUN_WORKER).toBe(false);
+    expect(parseEnv({ ...baseEnv, RUN_WORKER: 'false' }).RUN_WORKER).toBe(false);
+    expect(parseEnv({ ...baseEnv, RUN_WORKER: 'true' }).RUN_WORKER).toBe(true);
+    expect(() => parseEnv({ ...baseEnv, RUN_WORKER: 'yes' })).toThrow(/Invalid environment variables/i);
+  });
+
+  it('validates env passwords and idempotently seeds demo businesses without customer bookings', async () => {
+    await expect(runProductionDemoSeed(prisma, {})).rejects.toThrow(/Invalid demo seed configuration/i);
+    await expect(
+      runProductionDemoSeed(prisma, {
+        DEMO_OWNER_PASSWORD: 'short',
+        DEMO_CLINIC_OWNER_PASSWORD: 'StrongClinicOwnerPassword!99',
+      }),
+    ).rejects.toThrow(/Invalid demo seed configuration/i);
+    await expect(
+      runProductionDemoSeed(prisma, {
+        DEMO_OWNER_PASSWORD: 'Password123!',
+        DEMO_CLINIC_OWNER_PASSWORD: 'StrongClinicOwnerPassword!99',
+      }),
+    ).rejects.toThrow(/Invalid demo seed configuration/i);
+
+    const suffix = `${Date.now()}`;
+    const salonEmail = `prod-demo-salon-${suffix}@example.com`;
+    const clinicEmail = `prod-demo-clinic-${suffix}@example.com`;
+    const conflictingEmail = `prod-demo-conflict-${suffix}@example.com`;
+    createdEmails.push(salonEmail, clinicEmail, conflictingEmail);
+
+    const firstPassword = 'ProdSalonOwner#Secret2026!';
+    const clinicPassword = 'ProdClinicOwner#Secret2026!';
+
+    const firstRun = await runProductionDemoSeed(
+      prisma,
+      {
+        DEMO_OWNER_EMAIL: salonEmail,
+        DEMO_OWNER_PASSWORD: firstPassword,
+        DEMO_CLINIC_OWNER_EMAIL: clinicEmail,
+        DEMO_CLINIC_OWNER_PASSWORD: clinicPassword,
+      },
+      { slugSuffix: suffix },
+    );
+    expect(firstRun.businesses).toHaveLength(2);
+    expect(firstRun.businesses[0]).toMatchObject({
+      slug: `serene-studio-${suffix}`,
+      serviceCount: 3,
+      availabilityCount: 6,
+    });
+    expect(firstRun.businesses[1]).toMatchObject({
+      slug: `apex-care-clinic-${suffix}`,
+      serviceCount: 1,
+      availabilityCount: 5,
+    });
+
+    // Running twice with the same env vars is completely idempotent (no duplicates, same IDs)
+    const secondRun = await runProductionDemoSeed(
+      prisma,
+      {
+        DEMO_OWNER_EMAIL: salonEmail,
+        DEMO_OWNER_PASSWORD: firstPassword,
+        DEMO_CLINIC_OWNER_EMAIL: clinicEmail,
+        DEMO_CLINIC_OWNER_PASSWORD: clinicPassword,
+      },
+      { slugSuffix: suffix },
+    );
+    expect(secondRun).toEqual(firstRun);
+
+    // Zero bookings or customer accounts created for the demo businesses
+    const demoBookings = await prisma.booking.count({
+      where: { businessId: { in: firstRun.businesses.map((b) => b.id) } },
+    });
+    expect(demoBookings).toBe(0);
+
+    // Different owner trying to claim the same slug fails safely instead of hijacking ownership
+    await expect(
+      runProductionDemoSeed(
+        prisma,
+        {
+          DEMO_OWNER_EMAIL: conflictingEmail,
+          DEMO_OWNER_PASSWORD: firstPassword,
+          DEMO_CLINIC_OWNER_EMAIL: clinicEmail,
+          DEMO_CLINIC_OWNER_PASSWORD: clinicPassword,
+        },
+        { slugSuffix: suffix },
+      ),
+    ).rejects.toThrow(/already assigned to another owner/i);
+
+    // Rotating DEMO_OWNER_PASSWORD updates login credentials cleanly
+    const rotatedPassword = 'RotatedSalonOwner#Secret2026!';
+    await runProductionDemoSeed(
+      prisma,
+      {
+        DEMO_OWNER_EMAIL: salonEmail,
+        DEMO_OWNER_PASSWORD: rotatedPassword,
+        DEMO_CLINIC_OWNER_EMAIL: clinicEmail,
+        DEMO_CLINIC_OWNER_PASSWORD: clinicPassword,
+      },
+      { slugSuffix: suffix },
+    );
+
+    const loginAgent = request.agent(app);
+    const csrfToken = await getCsrf(loginAgent);
+    const loginRes = await loginAgent
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .send({ email: salonEmail, password: rotatedPassword });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.user.role).toBe('OWNER');
   });
 });

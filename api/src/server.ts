@@ -1,26 +1,34 @@
-import { createApp } from './app.js';
-import { env } from './config/env.js';
-import { closeEmailQueue } from './lib/email-queue.js';
-import { prisma } from './lib/prisma.js';
-import { redis } from './lib/redis.js';
+import { startApiRuntime } from './lib/runtime.js';
 
-const app = createApp();
+async function main() {
+  const runtime = await startApiRuntime();
+  let exiting = false;
 
-const server = app.listen(env.PORT, () => {
-  console.log(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
-});
+  const handleSignal = (signal: string) => {
+    if (exiting) return;
+    exiting = true;
 
-async function shutdown(signal: string): Promise<void> {
-  console.log(`Received ${signal}, shutting down gracefully...`);
-  server.close(async () => {
-    await closeEmailQueue();
-    await prisma.$disconnect();
-    if (redis.status !== 'end') {
-      await redis.quit().catch(() => undefined);
-    }
-    process.exit(0);
-  });
+    const forceExitTimer = setTimeout(() => {
+      console.error(`Graceful shutdown timed out after 10s (${signal}), forcing exit.`);
+      process.exit(1);
+    }, 10_000);
+    forceExitTimer.unref();
+
+    void runtime
+      .shutdown(signal)
+      .then(() => {
+        clearTimeout(forceExitTimer);
+        process.exit(0);
+      })
+      .catch((err) => {
+        console.error(`Error during graceful shutdown (${signal}):`, err);
+        clearTimeout(forceExitTimer);
+        process.exit(1);
+      });
+  };
+
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
 }
 
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
+void main();

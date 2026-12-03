@@ -29,6 +29,12 @@ export const envSchema = z
       .string()
       .min(16, 'INTERNAL_PROXY_SECRET must be at least 16 characters'),
     TRUSTED_PROXY_IPS: z.string().default(''),
+    RUN_WORKER: z
+      .preprocess(
+        (val) => (val === undefined || val === '' ? 'false' : String(val).trim().toLowerCase()),
+        z.enum(['true', 'false']),
+      )
+      .transform((v) => v === 'true'),
     MAIL_FROM: z.string().default('BookFlow <noreply@bookflow.local>'),
     MAIL_TRANSPORT: z.enum(['console']).default('console'),
   })

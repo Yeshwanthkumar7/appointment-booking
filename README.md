@@ -137,6 +137,8 @@ All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) require a valid `apb_cs
 | `DELETE` | `/api/services/:id` | `OWNER` (owner check) | Deactivate service (`active = false`) |
 | `PUT` | `/api/availability` | `OWNER` | Replace weekly working hours (preserves bookings) |
 
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the full free-tier cloud deployment guide (**Vercel + Render Free Web Service + Neon PostgreSQL + Render Key Value**), including `RUN_WORKER=true`, pooled vs. direct Neon connection strings, automated Render Free migrations without a paid pre-deploy step, and `npm run db:seed:demo --workspace=api`.
+
 ### Bookings
 | Method | Path | Auth / Role | Description |
 | --- | --- | --- | --- |
@@ -178,3 +180,7 @@ All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) require a valid `apb_cs
    - Real production email delivery requires plugging an SMTP transport (e.g., Nodemailer) or transactional API SDK (Resend, Postmark, SendGrid, AWS SES) into `api/src/lib/mailer.ts`, configuring provider API keys/SMTP credentials via environment variables, and verifying SPF/DKIM/DMARC records on the sender domain.
 3. **Single Provider per Business & V1 Scope**:
    - Each business has one provider schedule; multi-staff calendars, online payments, and live WebSocket push updates are out of scope for v1.
+4. **Free-Tier Demo Hosting Constraints (Vercel + Render Free + Neon + Render Key Value)**:
+   - **Cold starts & sleeping worker**: Render Free Web Services sleep after 15 minutes of inactivity (~30–60s wake time) and Neon Free Postgres scales to zero after 5 minutes (~1–3s wake time). When running the embedded worker (`RUN_WORKER=true`) inside Render Free instead of a dedicated paid worker (`RUN_WORKER=false`), BullMQ job processing and reminder sweeps sleep whenever the web service is idle and catch up when HTTP traffic wakes the instance.
+   - **Ephemeral free Redis**: Render Key Value Free provides 25 MB RAM / 50 connections with no persistence, so Redis restarts wipe active sessions (users log in again) and queued jobs; booking rows remain durable in Neon and due reminders (<24h) recover on worker startup.
+   - **Demo privacy & email notice**: The web app displays `"Demo project. Please don't enter real personal details. Emails are not sent."`, and production demo seeding (`npm run db:seed:demo --workspace=api`) requires operator-supplied environment passwords (`DEMO_OWNER_PASSWORD`, `DEMO_CLINIC_OWNER_PASSWORD`) instead of hardcoded passwords. See [DEPLOYMENT.md](DEPLOYMENT.md) for exact commands and limits.

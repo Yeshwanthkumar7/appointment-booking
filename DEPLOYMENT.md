@@ -1,102 +1,151 @@
 # BookFlow Deployment Guide
 
-This guide covers deploying all five runtime components of BookFlow to production:
+BookFlow runs five logical components:
 
-1. **Web** (`/web` — Next.js App Router)
+1. **Web** (`/web` — Next.js App Router + proxy middleware)
 2. **API** (`/api` — Express HTTP server)
-3. **Worker** (`/api` — BullMQ background email worker)
+3. **Worker** (`/api` — BullMQ background email worker; runs as a separate process by default when `RUN_WORKER=false`, or inside the API process when `RUN_WORKER=true`)
 4. **PostgreSQL 16+** (with `btree_gist` extension support)
 5. **Redis 7+** (sessions + BullMQ queue)
 
+No cloud services or paid plans are created automatically. Below is the complete free-tier portfolio deployment blueprint (**Vercel + Render Free Web Service + Neon + Render Key Value**) followed by general production notes and service limits.
+
 ---
 
-## 1. Production Build & Start Commands
+## 1. Recommended Free Demo Architecture
 
-Build all workspaces from the repository root:
+| Component | Free Hosting Provider | Notes |
+| --- | --- | --- |
+| **Web (`/web`)** | **Vercel (Hobby)** | Proxies `/api/*` via `web/src/proxy.ts` so `apb_sid` and `apb_csrf` stay first-party cookies |
+| **API + Embedded Worker (`/api`)** | **Render (Free Web Service)** | Set `RUN_WORKER=true` to run the BullMQ worker inside the API process with graceful shutdown |
+| **PostgreSQL 16** | **Neon (Free)** | Supports `btree_gist`; provides both **Pooled** (`-pooler`) and **Direct** connection strings |
+| **Redis 7** | **Render Key Value (Free)** | Placed in the same Render region as the API service; no per-command metering surprises |
 
+> **Demo Banner Notice**: The UI renders a global top banner (`Demo project. Please don't enter real personal details. Emails are not sent.`) and `MAIL_TRANSPORT=console` prints emails to Render logs instead of sending external mail.
+
+---
+
+## 2. Service-by-Service Configuration
+
+### Service A: Neon (PostgreSQL 16)
+
+Create a free Neon PostgreSQL 16 project and copy **both** connection strings from the Neon dashboard:
+
+| Purpose | Env Var | Which Neon Connection String to Use | Why |
+| --- | --- | --- | --- |
+| **App Runtime** (API & Worker queries) | `DATABASE_URL` | **Pooled** connection string (`-pooler` in hostname, e.g. `postgresql://neondb_owner:<pass>@ep-xxx-pooler.<region>.aws.neon.tech/neondb?sslmode=require&pgbouncer=true`) | Keeps active Postgres connections low across wakes/spikes. BookFlow uses transaction-scoped `pg_advisory_xact_lock` and `SELECT ... FOR UPDATE` inside Prisma transactions, which work with PgBouncer transaction pooling (`&pgbouncer=true` disables prepared-statement collisions). |
+| **Database Migrations** (`prisma migrate deploy`) | `DIRECT_DATABASE_URL` | **Direct (unpooled)** connection string (hostname **without** `-pooler`, e.g. `postgresql://neondb_owner:<pass>@ep-xxx.<region>.aws.neon.tech/neondb?sslmode=require`) | `prisma migrate deploy` uses session-level advisory locks (`pg_advisory_lock`) and runs DDL including `CREATE EXTENSION IF NOT EXISTS btree_gist;`, which fail or hang through PgBouncer transaction pooling. |
+
+`npm run db:deploy:direct --workspace=api` ([api/src/scripts/migrate-deploy.ts](api/src/scripts/migrate-deploy.ts)) automatically prefers `DIRECT_DATABASE_URL` and falls back to `DATABASE_URL` when `DIRECT_DATABASE_URL` is unset (such as local dev and CI).
+
+---
+
+### Service B: Render Key Value (Redis 7)
+
+Create a free **Render Key Value** instance in the **exact same region** as your Render Web Service:
+- Copy its **Internal Key Value URL** (for example `redis://red-xxxxxxxxxxxxxxxxxxxx:6379`) into the API service's `REDIS_URL`.
+- Avoid putting the External URL (`rediss://...`) in the API service unless connecting from outside Render's private network.
+
+---
+
+### Service C: Render Free Web Service (API + Embedded Worker)
+
+Create a **Web Service** linked to your GitHub repository:
+
+- **Root Directory**: `.` *(leave blank / repository root so `npm ci` reads the root `package-lock.json`)*
+- **Runtime**: `Node`
+- **Health Check Path**: `/api/health`
+- **Build Command**:
+  ```bash
+  npm ci --include=dev && npm run db:generate --workspace=api && npm run build --workspace=api
+  ```
+  > `--include=dev` is required so `typescript` (for compilation) and `prisma` CLI (for migrations) are available even when `NODE_ENV=production` is set.
+
+- **Start Command (Without a Paid Pre-Deploy Step)**:
+  Render Free Web Services do not include the paid Pre-Deploy Command or free interactive Shell. Instead, run migrations at the start of the Start Command before booting Express:
+  ```bash
+  # Apply pending Prisma migrations (via DIRECT_DATABASE_URL) then start API + embedded worker
+  npm run db:deploy:direct --workspace=api && npm start --workspace=api
+  ```
+  Or, to also idempotently create/update demo businesses, services, and hours on boot:
+  ```bash
+  npm run db:deploy:direct --workspace=api && npm run db:seed:demo --workspace=api && npm start --workspace=api
+  ```
+  *(Alternative: run migrations and `seed:demo` once from your own computer against Neon's Direct URL, and use `npm start --workspace=api` as the Start Command for slightly faster cold starts.)*
+
+- **Render API Environment Variables**:
+
+| Variable | Value / Example | Required | Notes |
+| --- | --- | --- | --- |
+| `NODE_ENV` | `production` | Yes | Enables `Secure` cookies, rejects example placeholder secrets, blocks `db:seed` |
+| `DATABASE_URL` | `postgresql://...@ep-xxx-pooler.../neondb?sslmode=require&pgbouncer=true` | Yes | Neon **Pooled** connection string for runtime queries |
+| `DIRECT_DATABASE_URL` | `postgresql://...@ep-xxx.../neondb?sslmode=require` | Yes (for auto-migrate) | Neon **Direct** connection string used by `db:deploy:direct` |
+| `REDIS_URL` | `redis://red-xxxxxxxxxxxxxxxxxxxx:6379` | Yes | Render Key Value **Internal** URL |
+| `WEB_ORIGIN` | `https://<your-project>.vercel.app` | Yes | Your Vercel frontend origin |
+| `RUN_WORKER` | `true` | Yes on Render Free | Runs the BullMQ worker inside the API process (`false` by default for separate worker processes) |
+| `SESSION_SECRET` | `openssl rand -hex 32` (`>= 32` chars) | Yes | Unique random secret (never `.env.example` value) |
+| `CSRF_SECRET` | `openssl rand -hex 32` (`>= 32` chars) | Yes | Must differ from `SESSION_SECRET` |
+| `INTERNAL_PROXY_SECRET` | `openssl rand -hex 32` (`>= 32` chars) | Yes | Must match **Vercel's** `INTERNAL_PROXY_SECRET` |
+| `MAIL_FROM` | `BookFlow Demo <noreply@example.com>` | Optional | Label used in logged demo emails |
+| `MAIL_TRANSPORT` | `console` | Optional | Prints emails to Render logs (`console` only in v1) |
+| `DEMO_OWNER_PASSWORD` | `openssl rand -base64 24` (`>= 12` chars) | Needed for `db:seed:demo` | Owner password for **Serene Studio** (`serene-studio`) |
+| `DEMO_CLINIC_OWNER_PASSWORD` | `openssl rand -base64 24` (`>= 12` chars) | Needed for `db:seed:demo` | Owner password for **Apex Care Clinic** (`apex-care-clinic`) |
+| `DEMO_OWNER_EMAIL` | `demo-salon@bookflow.example` | Optional | Override default owner email for **Serene Studio** |
+| `DEMO_CLINIC_OWNER_EMAIL` | `demo-clinic@bookflow.example` | Optional | Override default owner email for **Apex Care Clinic** |
+
+> Render injects `PORT` automatically (`10000` by default); Express binds to `env.PORT` (`4000` locally, `process.env.PORT` on Render).
+
+---
+
+### Service D: Vercel (Next.js Web)
+
+Import the same GitHub repository in Vercel:
+
+- **Root Directory**: `web` *(`/web` has zero workspace imports from `/api` and builds standalone)*
+- **Framework Preset**: `Next.js`
+- **Install Command**: `npm install` *(Vercel default inside `web/`)*
+- **Build Command**: `npm run build` *(runs `next build`)*
+- **Output / Start Command**: Managed automatically by Vercel *(no custom start command needed)*
+- **Vercel Environment Variables** *(set for Production, and Preview if using preview deployments)*:
+
+| Variable | Value / Example | Notes |
+| --- | --- | --- |
+| `API_INTERNAL_URL` | `https://<your-render-api-service>.onrender.com` | Public HTTPS URL of your Render API service (read by `web/src/proxy.ts` at runtime) |
+| `INTERNAL_PROXY_SECRET` | `<exact same secret as Render API>` | Authenticates `x-forwarded-client-ip` forwarded from Vercel (`x-vercel-forwarded-for`) to Express |
+
+---
+
+## 3. Running Production Demo Seed Safely
+
+BookFlow keeps two separate seed scripts:
+- `npm run db:seed` (`api/prisma/seed.ts`): **Development/test only**. Hardcodes `Password123!` and creates sample customers/bookings, so it **refuses to run** when `NODE_ENV=production`.
+- `npm run db:seed:demo --workspace=api` ([api/src/scripts/seed-demo.ts](api/src/scripts/seed-demo.ts)): **Production-safe & idempotent**.
+  - Reads `DEMO_OWNER_PASSWORD` and `DEMO_CLINIC_OWNER_PASSWORD` exclusively from environment variables (never hardcoded, minimum 12 characters, rejects weak placeholders).
+  - Creates **only** the two showcase businesses (**Serene Studio** and **Apex Care Clinic**), their `OWNER` accounts, services, and weekly working hours — **no** public customer accounts or customer booking data.
+  - Safe to run multiple times (`upsert` owners & businesses, find-and-update services by name, and only create default weekly hours if none exist yet; only re-hashes passwords when the env password actually changes).
+
+You can also run it once from your local terminal against Neon's Direct URL without putting demo passwords in Render's dashboard:
 ```bash
-npm ci
-npm run db:generate --workspace=api
-npm run build
+DATABASE_URL="<NEON_DIRECT_URL>" DEMO_OWNER_PASSWORD="<strong-random-pw-1>" DEMO_CLINIC_OWNER_PASSWORD="<strong-random-pw-2>" npm run db:seed:demo:dev --workspace=api
 ```
 
-Run each process independently:
-
-| Component | Command | Notes |
-| --- | --- | --- |
-| Database Migration | `npm run db:deploy --workspace=api` | Run once per deploy before starting API/Worker. Never run `db:seed` in production. |
-| API Server | `npm start --workspace=api` | Runs `node dist/server.js` on `$PORT` (default `4000`). |
-| Background Worker | `npm run start:worker` | Runs `node dist/worker.js` (processes BullMQ emails & reminder recovery). |
-| Next.js Web | `npm run start --workspace=web` | Runs Next.js server on `$PORT` (default `3000`) and proxies `/api/*` to `API_INTERNAL_URL`. |
-
 ---
 
-## 2. Production Environment Variables
+## 4. Production Security Checklist
 
-Configure these securely in your hosting provider's secret manager (never commit `.env` files):
-
-### Shared / API & Worker
-| Variable | Example / Requirement |
-| --- | --- |
-| `NODE_ENV` | `production` (enables `Secure` cookies and blocks `db:seed`) |
-| `PORT` | `4000` (or platform-assigned port) |
-| `DATABASE_URL` | `postgresql://user:pass@host:5432/apbooking?sslmode=require` |
-| `REDIS_URL` | `rediss://default:pass@host:6379` (TLS recommended for managed Redis) |
-| `WEB_ORIGIN` | `https://your-domain.com` |
-| `SESSION_SECRET` | `>= 32` random bytes (`openssl rand -hex 32`) |
-| `CSRF_SECRET` | `>= 32` random bytes (distinct from `SESSION_SECRET`) |
-| `INTERNAL_PROXY_SECRET` | `>= 32` random bytes (must match on **both** Web and API) |
-| `TRUSTED_PROXY_IPS` | Optional comma-separated reverse proxy IPs (if an edge proxy sits between Next.js and API) |
-| `MAIL_FROM` | `BookFlow <no-reply@your-domain.com>` |
-| `MAIL_TRANSPORT` | Replace `console` with an SMTP/API transport in `api/src/lib/mailer.ts` |
-
-### Web (`/web`)
-| Variable | Example / Requirement |
-| --- | --- |
-| `API_INTERNAL_URL` | Private or HTTPS origin of the Express API (e.g. `https://api.your-domain.com` or internal service URL `http://api.internal:4000`) |
-| `INTERNAL_PROXY_SECRET` | Exact same value as on API so `web/src/middleware.ts` authenticates proxied client IPs |
-
----
-
-## 3. Production Security Checklist
-
-- Serve both Web and API over **HTTPS** so `HttpOnly; SameSite=Lax; Secure` session and CSRF cookies are encrypted in transit.
+- Serve both Web (Vercel) and API (Render) over **HTTPS** so `HttpOnly; SameSite=Lax; Secure` session and CSRF cookies stay encrypted in transit.
 - `api/src/config/env.ts` (`parseEnv`) automatically rejects known placeholder secrets from `.env.example` and rejects `SESSION_SECRET === CSRF_SECRET` when `NODE_ENV=production`.
-- `web/src/proxy.ts` dynamically resolves `API_INTERNAL_URL` at request time (using `NextResponse.rewrite`) and stamps `x-internal-proxy-secret` + `x-forwarded-client-ip` after stripping untrusted client headers, so client IP rate limiting works even when an external hosting load balancer sits between Next.js and Express.
-- Keep `API` private (VPC/internal network) or behind a firewall if possible; even if reachable publicly, `INTERNAL_PROXY_SECRET` prevents `X-Forwarded-For` / `x-forwarded-client-ip` rate-limit spoofing.
-- Verify PostgreSQL role permissions allow `CREATE EXTENSION IF NOT EXISTS btree_gist;` when running the initial migrations (managed PostgreSQL providers like Neon, Supabase, Render, and Railway support `btree_gist`).
-- Do **not** run `npm run db:seed` in production (it explicitly throws when `NODE_ENV=production`).
-- Add a real SMTP/API mail transport (Nodemailer, Resend, Postmark, or SES) and configure SPF/DKIM/DMARC DNS records for your domain before enabling live user sign-ups.
+- `web/src/proxy.ts` dynamically resolves `API_INTERNAL_URL` at request time (`NextResponse.rewrite`) and stamps `x-internal-proxy-secret` + `x-forwarded-client-ip` after stripping untrusted client headers, isolating rate limits per end-user IP behind Vercel & Render load balancers.
+- Keep `RUN_WORKER=false` (the default) whenever you deploy a dedicated background worker (`npm run start:worker`) on a non-sleeping environment; use `RUN_WORKER=true` only when hosting API + worker in a single process (such as Render Free).
+- Before accepting real end users, replace `MAIL_TRANSPORT=console` with a real SMTP/API provider in `api/src/lib/mailer.ts` and configure SPF/DKIM/DMARC records.
 
 ---
 
-### Safe Demo Data Strategy in Production (Without Public Privileged Passwords)
+## 5. Free-Tier Hosting Limitations (Verify Provider Pricing Pages Before Deploying)
 
-Never seed an `OWNER` (or admin) account with a hardcoded or publicly documented password in production:
-
-1. **Operator-Provisioned Showcase Account (Recommended for Portfolio Demos)**:
-   - Provision the showcase owner via a one-off bootstrap script or environment-injected credentials (`DEMO_OWNER_EMAIL` + a high-entropy random password generated at deploy time via `crypto.randomBytes(24).toString('base64url')`), or create the owner via `/register` with your private email/password.
-   - Public visitors can still browse the showcase business, view services, and inspect live 15-minute slots **without logging in**, or register their own customer account to test booking.
-2. **Scoped, Ephemeral Customer Demo (If One-Click Demo Login Is Wanted)**:
-   - If you add a one-click demo button later, gate it behind `ENABLE_PUBLIC_DEMO=true`, restrict it strictly to a `CUSTOMER` role (or a dedicated isolated sandbox business with rate limiting and scheduled reset/cleanup), and generate per-session/per-sandbox credentials rather than sharing a single privileged `OWNER` password across visitors.
-
----
-
-## 4. Free & Low-Cost Hosting Options (Current Limits)
-
-No deployment or paid plan is provisioned automatically. Below are common hosting combinations and their published free/trial limits (verify provider pricing pages before deploying):
-
-| Service | Role | Free / Trial Limits | Important Caveats |
-| --- | --- | --- | --- |
-| **Vercel (Hobby)** | Next.js Web | 100 GB bandwidth/mo, 1M serverless invocations/mo, 300s max duration | Strictly non-commercial on Hobby; pauses project if monthly bandwidth is exceeded. |
-| **Neon (Free)** | PostgreSQL 16 | 1 GB storage/project, 100 CU-hours/mo, 5 GB egress/mo, up to 2 CU autoscale | Scales to zero after 5 min idle (cold starts on wake); supports `btree_gist`. |
-| **Supabase (Free)** | PostgreSQL | 2 active projects, 500 MB DB storage, 5 GB egress/mo | **Pauses after 7 days of inactivity**; no automated backups on free tier. |
-| **Upstash Redis (Free)** | Redis 7 | 500,000 commands/mo, 250 MB data size, 200 GB bandwidth/mo | BullMQ polling/idle workers consume Redis commands continuously — a constant-polling BullMQ worker can burn through 500k commands/mo quickly; monitor command usage or use a low-cost dedicated Redis instance for workers. |
-| **Redis Cloud (Free)** | Redis 7 | 30 MB memory, 100 ops/sec, 30 concurrent connections, 5 GB bandwidth/mo | Tight 30 MB / 30-connection cap; no replication. |
-| **Render (Free)** | API / Web / Postgres | Web services: 512 MB RAM; Free Postgres: 1 GB storage, 256 MB RAM, 100 connections | Web services spin down after 15 min idle (~30–50s cold start). **Free Postgres expires 30 days after creation.** Background workers generally require a paid instance. |
-| **Railway (Free / Trial)** | API + Worker + DBs | 30-day trial with $5 one-time credit (up to 2 vCPU / 1 GB RAM/service); Free plan gives $5/mo credit on up to 3 micro services (1 vCPU / 0.5 GB RAM) | Services sleep after 5–10 min outbound inactivity; once the $5 monthly allowance runs out, services stop until the next cycle or upgrade. |
-| **Fly.io (Free Plan)** | Containers (API + Worker) | $5/mo recurring usage credit (credit card required on file), up to 3 small shared-CPU Machines | Usage beyond $5/mo triggers pay-as-you-go billing or stops machines. |
-
-### Recommended Practical Portfolio Setup
-- **Lowest-friction all-in-one (low-cost ~\$5–\$10/mo)**: Deploy **API**, **Worker**, **PostgreSQL**, and **Redis** together on **Railway** or **Render** (private networking, zero BullMQ command-metering surprises), and deploy **Web** on **Vercel** (pointing `API_INTERNAL_URL` to your API URL).
-- **Important note on BullMQ + Serverless Redis**: BullMQ workers maintain persistent blocking Redis connections and periodic checks. For anything beyond quick demos, prefer a standard non-metered Redis instance (Docker VPS, Railway Redis, or Render Key Value) rather than per-command serverless Redis free tiers.
+| Service | Published Free / Hobby Limits | Impact on BookFlow |
+| --- | --- | --- |
+| **Render Free Web Service (API)** | 512 MB RAM, 0.1 CPU, **750 free instance hours/month** total across free web services; **spins down after 15 minutes of inactivity**; no paid Pre-Deploy step or free interactive Shell; no free standalone background worker service | First API request after idle takes **~30–60s cold start** (may look like an initial delay when loading `/businesses` or logging in). Because `RUN_WORKER=true` shares the web process, **the email worker & 60s reminder recovery sweep also pause whenever Render sleeps**, so 24-hour reminders do not run while idle and only catch up when the web service wakes on traffic. |
+| **Neon Free (PostgreSQL 16)** | **0.5 GB storage per branch** (100 CU-hours/month compute, scales from 0.25–2 CU, 5 GB egress/mo), **scales to zero after 5 minutes of inactivity** | Adds ~1–3s DB wake latency on the first query after idle; 0.5 GB is plenty for demo schedules but not large archival traffic. Supports `btree_gist`. |
+| **Render Key Value Free (Redis 7)** | **25 MB RAM**, **50 concurrent connections**, **no disk persistence on Free tier** | Sufficient for demo sessions and BullMQ queues (~4 connections per API+worker instance), **but restarting/redeploying or memory eviction clears Redis sessions (users must log back in), rate-limit counters, and un-delivered email jobs**. Confirmed bookings stay safe in Neon, and due reminders (<24h) recover when the worker runs. |
+| **Vercel Hobby (Next.js Web)** | Non-commercial/personal hobby use; 100 GB bandwidth/mo, 1M edge requests/100k+ serverless limits | Commercial SaaS usage requires Vercel Pro. Long cold API wakes on Render can cause initial `/api/*` proxy timeouts if Vercel's function timeout is exceeded during a rare simultaneous Neon + Render cold wake — retrying the request succeeds immediately once warm. |
