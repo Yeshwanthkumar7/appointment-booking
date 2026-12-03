@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: apbooking
+          POSTGRES_PASSWORD: apbooking_dev_password
+          POSTGRES_DB: apbooking
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U apbooking -d apbooking"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://apbooking:apbooking_dev_password@localhost:5432/apbooking?schema=public
+      TEST_DATABASE_URL: postgresql://apbooking:apbooking_dev_password@localhost:5432/apbooking_test?schema=public
+      REDIS_URL: redis://localhost:6379/0
+      TEST_REDIS_URL: redis://localhost:6379/1
+      PORT: 4000
+      WEB_ORIGIN: http://localhost:3000
+      API_INTERNAL_URL: http://localhost:4000
+      SESSION_SECRET: ci-session-secret-not-for-production-32chars
+      CSRF_SECRET: ci-csrf-secret-not-for-production-32chars
+      INTERNAL_PROXY_SECRET: ci-internal-proxy-secret-not-prod-32chars
+      MAIL_FROM: BookFlow <noreply@bookflow.local>
+      MAIL_TRANSPORT: console
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate --workspace=api
+
+      - name: Apply migrations to primary CI database
+        run: npx prisma migrate deploy --schema=api/prisma/schema.prisma
+
+      - name: Run API and Worker tests (against isolated test DB)
+        run: npm test
+
+      - name: Lint and typecheck
+        run: npm run lint
+
+      - name: Build API, Worker, and Next.js Web
+        run: npm run build
