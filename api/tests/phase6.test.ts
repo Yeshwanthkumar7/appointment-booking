@@ -367,4 +367,25 @@ describe('Phase 6: Email Notifications & BullMQ Worker', () => {
       await handle.close();
     }
   });
+
+  it('does not hang booking creation if BullMQ/Redis stalls indefinitely', async () => {
+    vi.spyOn(emailQueueModule.getEmailQueue(), 'add').mockImplementation(
+      () => new Promise(() => undefined),
+    );
+
+    const slot = DateTime.now()
+      .setZone('Asia/Kolkata')
+      .plus({ days: 6 })
+      .set({ hour: 15, minute: 0, second: 0, millisecond: 0 })
+      .toUTC();
+
+    const startMs = Date.now();
+    const res = await customer.agent
+      .post('/api/bookings')
+      .set('x-csrf-token', customer.csrfToken)
+      .send({ serviceId, startsAt: slot.toISO() });
+
+    expect(res.status).toBe(201);
+    expect(Date.now() - startMs).toBeLessThan(3500);
+  });
 });

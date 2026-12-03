@@ -150,17 +150,38 @@ export async function scheduleBookingReminder(
   return { scheduled: true };
 }
 
+const ENQUEUE_TIMEOUT_MS = 1500;
+
+async function withTimeout<T>(promise: Promise<T>, ms = ENQUEUE_TIMEOUT_MS): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Email queue timeout after ${ms}ms`)), ms);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function enqueueBookingConfirmation(
   bookingId: string,
   startsAt: Date,
 ): Promise<{ queued: boolean }> {
   try {
-    const queue = getEmailQueue();
-    await queue.add('booking-confirmation', {
-      type: 'booking-confirmation',
-      bookingId,
-    });
-    await scheduleBookingReminder(bookingId, startsAt);
+    await withTimeout(
+      (async () => {
+        const queue = getEmailQueue();
+        await queue.add('booking-confirmation', {
+          type: 'booking-confirmation',
+          bookingId,
+        });
+        await scheduleBookingReminder(bookingId, startsAt);
+      })(),
+    );
     return { queued: true };
   } catch (err) {
     console.error('[EMAIL QUEUE] Failed to enqueue confirmation/reminder:', err);
@@ -173,13 +194,17 @@ export async function enqueueBookingRescheduled(
   newStartsAt: Date,
 ): Promise<{ queued: boolean }> {
   try {
-    await cancelScheduledReminder(bookingId);
-    const queue = getEmailQueue();
-    await queue.add('booking-rescheduled', {
-      type: 'booking-rescheduled',
-      bookingId,
-    });
-    await scheduleBookingReminder(bookingId, newStartsAt);
+    await withTimeout(
+      (async () => {
+        await cancelScheduledReminder(bookingId);
+        const queue = getEmailQueue();
+        await queue.add('booking-rescheduled', {
+          type: 'booking-rescheduled',
+          bookingId,
+        });
+        await scheduleBookingReminder(bookingId, newStartsAt);
+      })(),
+    );
     return { queued: true };
   } catch (err) {
     console.error('[EMAIL QUEUE] Failed to enqueue reschedule email/reminder:', err);
@@ -189,12 +214,16 @@ export async function enqueueBookingRescheduled(
 
 export async function enqueueBookingCancellation(bookingId: string): Promise<{ queued: boolean }> {
   try {
-    await cancelScheduledReminder(bookingId);
-    const queue = getEmailQueue();
-    await queue.add('booking-cancellation', {
-      type: 'booking-cancellation',
-      bookingId,
-    });
+    await withTimeout(
+      (async () => {
+        await cancelScheduledReminder(bookingId);
+        const queue = getEmailQueue();
+        await queue.add('booking-cancellation', {
+          type: 'booking-cancellation',
+          bookingId,
+        });
+      })(),
+    );
     return { queued: true };
   } catch (err) {
     console.error('[EMAIL QUEUE] Failed to enqueue cancellation email:', err);

@@ -46,6 +46,16 @@ export function errorHandler(
     return;
   }
 
+  if (err instanceof SyntaxError && 'status' in err && err.status === 400) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request body',
+      },
+    });
+    return;
+  }
+
   console.error('Unhandled error:', err);
   res.status(500).json({
     error: {

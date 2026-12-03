@@ -5,6 +5,7 @@ import { createApp } from '../src/app.js';
 import { closeEmailQueue } from '../src/lib/email-queue.js';
 import { prisma } from '../src/lib/prisma.js';
 import { redis } from '../src/lib/redis.js';
+import { computeOpenSlots } from '../src/lib/slots.js';
 
 const createdEmails: string[] = [];
 
@@ -655,5 +656,60 @@ describe('Phase 4: Slot Calculation & Booking Lifecycle', () => {
       .send({ startsAt: safeDay.set({ hour: 14, minute: 0 }).toUTC().toISO() });
     expect(reviveResched.status).toBe(409);
     expect(reviveResched.body.error.code).toBe('BOOKING_NOT_CONFIRMED');
+  });
+
+  it('handles 5 simultaneous overlapping booking requests without PostgreSQL deadlocks', async () => {
+    // 2027-04-14 is Wednesday (09:00-18:00)
+    const times = ['09:00', '09:15', '09:30', '09:45', '09:30'].map((t) =>
+      DateTime.fromISO(`2027-04-14T${t}:00`, { zone: 'Asia/Kolkata' }).toUTC().toISO()!,
+    );
+
+    const results = await Promise.all([
+      customerA.agent
+        .post('/api/bookings')
+        .set('x-csrf-token', customerA.csrfToken)
+        .send({ serviceId: service60Id, startsAt: times[0] }),
+      customerB.agent
+        .post('/api/bookings')
+        .set('x-csrf-token', customerB.csrfToken)
+        .send({ serviceId: service60Id, startsAt: times[1] }),
+      customerA.agent
+        .post('/api/bookings')
+        .set('x-csrf-token', customerA.csrfToken)
+        .send({ serviceId: service60Id, startsAt: times[2] }),
+      customerB.agent
+        .post('/api/bookings')
+        .set('x-csrf-token', customerB.csrfToken)
+        .send({ serviceId: service30Id, startsAt: times[3] }),
+      customerB.agent
+        .post('/api/bookings')
+        .set('x-csrf-token', customerB.csrfToken)
+        .send({ serviceId: service30Id, startsAt: times[4] }),
+    ]);
+
+    const statuses = results.map((r) => r.status).sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409, 409, 409, 409]);
+  });
+
+  it('preserves wall-clock working hours across DST spring-forward transitions', () => {
+    // 2027-03-14 is US DST spring-forward Sunday (02:00 jumps to 03:00 in America/New_York, UTC-4 after)
+    const slots = computeOpenSlots({
+      date: '2027-03-14',
+      timezone: 'America/New_York',
+      durationMin: 60,
+      availability: [{ weekday: 0, startTime: '09:00', endTime: '12:00' }],
+      confirmedBookings: [],
+      now: new Date('2027-03-01T00:00:00.000Z'),
+    });
+
+    expect(slots[0]).toMatchObject({
+      localStart: '09:00',
+      localEnd: '10:00',
+      startsAt: '2027-03-14T13:00:00.000Z',
+    });
+    expect(slots[slots.length - 1]).toMatchObject({
+      localStart: '11:00',
+      localEnd: '12:00',
+    });
   });
 });

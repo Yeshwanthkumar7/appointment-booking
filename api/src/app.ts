@@ -28,24 +28,30 @@ export function createApp(options: AppOptions = {}) {
   // Enforce CSRF token validation on all state-changing /api requests
   app.use('/api', verifyCsrf);
 
-  app.get('/api/health', async (_req, res, next) => {
+  app.get('/api/health', async (_req, res) => {
     try {
       await prisma.$queryRaw`SELECT 1`;
       if (redis.status === 'wait') {
         await redis.connect();
       }
       const redisPong = await redis.ping();
+      const redisUp = redisPong === 'PONG';
 
-      res.status(200).json({
-        status: 'ok',
+      res.status(redisUp ? 200 : 503).json({
+        status: redisUp ? 'ok' : 'degraded',
         services: {
           database: 'up',
-          redis: redisPong === 'PONG' ? 'up' : 'degraded',
+          redis: redisUp ? 'up' : 'degraded',
         },
         timestamp: new Date().toISOString(),
       });
-    } catch (err) {
-      next(err);
+    } catch {
+      res.status(503).json({
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Database or Redis health check failed',
+        },
+      });
     }
   });
 

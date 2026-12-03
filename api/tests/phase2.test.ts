@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { env } from '../src/config/env.js';
-import { INTERNAL_PROXY_HEADER } from '../src/lib/client-ip.js';
+import { env, parseEnv } from '../src/config/env.js';
+import { INTERNAL_PROXY_HEADER, PROXY_CLIENT_IP_HEADER } from '../src/lib/client-ip.js';
 import { prisma } from '../src/lib/prisma.js';
 import { redis } from '../src/lib/redis.js';
 import { assertSafeSeedEnvironment, runSeed } from '../prisma/seed.js';
@@ -368,5 +368,85 @@ describe('Phase 2: Authentication and Security', () => {
   it('refuses to seed demo accounts with known passwords in production', async () => {
     expect(() => assertSafeSeedEnvironment('production')).toThrow(/production/i);
     await expect(runSeed(prisma, 'production')).rejects.toThrow(/production/i);
+  });
+
+  it('returns 400 INVALID_JSON instead of 500 on malformed JSON bodies', async () => {
+    const agent = request.agent(app);
+    const csrfToken = await getCsrf(agent);
+
+    const res = await agent
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .set('Content-Type', 'application/json')
+      .send('{"email": "broken');
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INVALID_JSON');
+  });
+
+  it('rejects dev placeholder secrets when NODE_ENV=production', () => {
+    expect(() =>
+      parseEnv({
+        ...process.env,
+        NODE_ENV: 'production',
+        SESSION_SECRET: 'dev-session-secret-change-me-in-production-32chars',
+      }),
+    ).toThrow(/Invalid environment variables/i);
+
+    const validProd = parseEnv({
+      ...process.env,
+      NODE_ENV: 'production',
+      SESSION_SECRET: 'prod-unique-session-secret-9f8e7d6c5b4a3210',
+      CSRF_SECRET: 'prod-unique-csrf-secret-1234567890abcdef',
+      INTERNAL_PROXY_SECRET: 'prod-unique-proxy-secret-abcdef1234567890',
+    });
+    expect(validProd.NODE_ENV).toBe('production');
+  });
+
+  it('uses x-forwarded-client-ip when proxy secret is valid even if a hosting LB appends its own IP', async () => {
+    const proxiedApp = createApp();
+    const agentA = request.agent(proxiedApp);
+    const csrfA = await getCsrf(agentA);
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await agentA
+        .post('/api/auth/login')
+        .set('x-csrf-token', csrfA)
+        .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+        .set(PROXY_CLIENT_IP_HEADER, '203.0.113.50')
+        .set('x-forwarded-for', '203.0.113.50, 198.51.100.250')
+        .send({ email: 'lb-user-a@example.com', password: 'WrongPassword123!' });
+      expect(res.status).toBe(401);
+    }
+
+    // User A is blocked even though LB appended 198.51.100.250
+    const blockedA = await agentA
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfA)
+      .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+      .set(PROXY_CLIENT_IP_HEADER, '203.0.113.50')
+      .set('x-forwarded-for', '203.0.113.50, 198.51.100.250')
+      .send({ email: 'lb-user-a@example.com', password: 'WrongPassword123!' });
+    expect(blockedA.status).toBe(429);
+
+    // User B behind the exact same hosting LB (198.51.100.250) is NOT blocked
+    const agentB = request.agent(proxiedApp);
+    const csrfB = await getCsrf(agentB);
+    const okB = await agentB
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfB)
+      .set(INTERNAL_PROXY_HEADER, env.INTERNAL_PROXY_SECRET)
+      .set(PROXY_CLIENT_IP_HEADER, '203.0.113.51')
+      .set('x-forwarded-for', '203.0.113.51, 198.51.100.250')
+      .send({ email: 'lb-user-b@example.com', password: 'WrongPassword123!' });
+    expect(okB.status).toBe(401);
+
+    // Direct request trying to spoof x-forwarded-client-ip WITHOUT proxy secret shares direct bucket
+    const directSpoof = await agentA
+      .post('/api/auth/login')
+      .set('x-csrf-token', csrfA)
+      .set(PROXY_CLIENT_IP_HEADER, '203.0.113.99')
+      .send({ email: 'direct-spoof@example.com', password: 'WrongPassword123!' });
+    expect(directSpoof.status).toBe(401);
   });
 });

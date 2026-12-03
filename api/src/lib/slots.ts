@@ -25,20 +25,41 @@ export interface AvailableSlot {
   timezone: string;
 }
 
+function parseHourMinute(time: string): { hour: number; minute: number } {
+  const [h, m] = time.split(':').map(Number);
+  return { hour: h, minute: m };
+}
+
 /**
  * Converts a YYYY-MM-DD date and an availability HH:mm window in the business's
- * IANA timezone into UTC Luxon DateTimes. Supports endTime "24:00" as next-day 00:00.
+ * IANA timezone into UTC Luxon DateTimes. Uses wall-clock hour/minute assignment
+ * so working hours remain exact across DST transitions and supports "24:00".
  */
 function availabilityWindowToUtc(
   localDayStart: DateTime,
   startTime: string,
   endTime: string,
 ): { windowStartUtc: DateTime; windowEndUtc: DateTime } {
-  const startMinutes = parseTimeToMinutes(startTime);
-  const endMinutes = parseTimeToMinutes(endTime);
+  const startHm = parseHourMinute(startTime);
+  const windowStartLocal = localDayStart.set({
+    hour: startHm.hour,
+    minute: startHm.minute,
+    second: 0,
+    millisecond: 0,
+  });
 
-  const windowStartLocal = localDayStart.plus({ minutes: startMinutes });
-  const windowEndLocal = localDayStart.plus({ minutes: endMinutes });
+  let windowEndLocal: DateTime;
+  if (endTime === '24:00') {
+    windowEndLocal = localDayStart.plus({ days: 1 }).startOf('day');
+  } else {
+    const endHm = parseHourMinute(endTime);
+    windowEndLocal = localDayStart.set({
+      hour: endHm.hour,
+      minute: endHm.minute,
+      second: 0,
+      millisecond: 0,
+    });
+  }
 
   return {
     windowStartUtc: windowStartLocal.toUTC(),

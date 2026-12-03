@@ -4,6 +4,7 @@ import type { Request } from 'express';
 import { env } from '../config/env.js';
 
 export const INTERNAL_PROXY_HEADER = 'x-internal-proxy-secret';
+export const PROXY_CLIENT_IP_HEADER = 'x-forwarded-client-ip';
 
 function constantTimeEqual(aStr: string, bStr: string): boolean {
   const a = Buffer.from(aStr);
@@ -28,11 +29,12 @@ export function isTrustedProxyRequest(req: Request): boolean {
 
 /**
  * Resolves the client IP safely for rate limiting.
- * - Direct requests without a valid internal proxy secret ignore X-Forwarded-For,
+ * - Direct requests without a valid internal proxy secret ignore forwarded IP headers,
  *   preventing clients from spoofing headers to bypass rate limits.
- * - Requests proxied via Next.js (verified with INTERNAL_PROXY_SECRET) read the
- *   rightmost non-proxy IP in X-Forwarded-For so users behind Next.js do not
- *   collapse into a single rate-limit bucket and cannot spoof leftmost entries.
+ * - Requests proxied via Next.js (verified with INTERNAL_PROXY_SECRET) first trust
+ *   the authenticated x-forwarded-client-ip stamped by Next.js proxy.ts (which survives
+ *   intermediate hosting load balancers), and otherwise fall back to the rightmost
+ *   non-trusted-proxy IP in X-Forwarded-For.
  */
 export function resolveClientIp(req: Request): string {
   const peerIp = normalizeIp(req.socket.remoteAddress);
@@ -46,6 +48,11 @@ export function resolveClientIp(req: Request): string {
       .map((s) => normalizeIp(s))
       .filter(Boolean),
   );
+
+  const proxyStampedIp = normalizeIp(req.get(PROXY_CLIENT_IP_HEADER));
+  if (net.isIP(proxyStampedIp) !== 0 && !trustedProxySet.has(proxyStampedIp)) {
+    return proxyStampedIp;
+  }
 
   const xff = req.get('x-forwarded-for');
   if (xff) {

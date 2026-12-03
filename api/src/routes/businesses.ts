@@ -49,10 +49,16 @@ export function createBusinessesRouter(): Router {
   const router = Router();
 
   // Public: list businesses with optional search & category filter
+  const listBusinessesQuerySchema = z.object({
+    q: z.string().trim().max(100).optional(),
+    category: z.string().trim().max(50).optional(),
+  });
+
   router.get('/', async (req, res, next) => {
     try {
-      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-      const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+      const parsedQuery = listBusinessesQuerySchema.parse(req.query);
+      const q = parsedQuery.q ?? '';
+      const category = parsedQuery.category ?? '';
 
       const businesses = await prisma.business.findMany({
         where: {
@@ -68,6 +74,7 @@ export function createBusinessesRouter(): Router {
           ...(category ? { category: { equals: category, mode: 'insensitive' } } : {}),
         },
         orderBy: { createdAt: 'desc' },
+        take: 100,
         select: {
           id: true,
           name: true,

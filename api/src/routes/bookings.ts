@@ -75,6 +75,17 @@ function isExclusionViolation(err: unknown): boolean {
 }
 
 /**
+ * Acquires a transaction-scoped advisory lock per business so parallel overlapping
+ * inserts/reschedules serialize cleanly without PostgreSQL GiST index deadlocks (40P01).
+ */
+async function lockBusinessForScheduling(
+  tx: Prisma.TransactionClient,
+  businessId: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${businessId}))`;
+}
+
+/**
  * Acquires a row-level PostgreSQL lock on the booking inside a transaction so
  * concurrent cancel, reschedule, and complete requests serialize cleanly.
  */
@@ -130,6 +141,7 @@ export function createBookingsRouter(): Router {
       const bookings = await prisma.booking.findMany({
         where,
         orderBy: { startsAt: 'asc' },
+        take: 500,
         include: bookingInclude,
       });
 
@@ -229,6 +241,8 @@ export function createBookingsRouter(): Router {
 
       const booking = await prisma
         .$transaction(async (tx) => {
+          await lockBusinessForScheduling(tx, service.businessId);
+
           const conflicting = await tx.booking.findFirst({
             where: {
               businessId: service.businessId,
@@ -277,8 +291,16 @@ export function createBookingsRouter(): Router {
       const data = rescheduleBookingSchema.parse(req.body);
       const now = new Date();
 
+      const bookingMeta = await prisma.booking.findUnique({
+        where: { id },
+        select: { businessId: true },
+      });
+
       const booking = await prisma
         .$transaction(async (tx) => {
+          if (bookingMeta) {
+            await lockBusinessForScheduling(tx, bookingMeta.businessId);
+          }
           await lockBookingRow(tx, id);
 
           const existing = await tx.booking.findUnique({
