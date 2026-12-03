@@ -1,0 +1,99 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  CUSTOMER
+}
+
+enum BookingStatus {
+  confirmed
+  cancelled
+  completed
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  role         Role
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business?
+  bookings Booking[] @relation("CustomerBookings")
+
+  @@map("users")
+}
+
+model Business {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @unique @map("owner_id") @db.Uuid
+  name        String
+  slug        String   @unique
+  timezone    String   @default("Asia/Kolkata")
+  category    String?
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  owner        User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  services     Service[]
+  availability Availability[]
+  bookings     Booking[]
+
+  @@map("businesses")
+}
+
+model Service {
+  id          String  @id @default(uuid()) @db.Uuid
+  businessId  String  @map("business_id") @db.Uuid
+  name        String
+  durationMin Int     @map("duration_min")
+  price       Int
+  active      Boolean @default(true)
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([businessId, active])
+  @@map("services")
+}
+
+model Availability {
+  id         String @id @default(uuid()) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  weekday    Int
+  startTime  String @map("start_time")
+  endTime    String @map("end_time")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, weekday])
+  @@map("availability")
+}
+
+model Booking {
+  id             String        @id @default(uuid()) @db.Uuid
+  businessId     String        @map("business_id") @db.Uuid
+  serviceId      String        @map("service_id") @db.Uuid
+  customerId     String        @map("customer_id") @db.Uuid
+  startsAt       DateTime      @map("starts_at") @db.Timestamptz(6)
+  endsAt         DateTime      @map("ends_at") @db.Timestamptz(6)
+  status         BookingStatus @default(confirmed)
+  reminderSentAt DateTime?     @map("reminder_sent_at") @db.Timestamptz(6)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  service  Service  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  customer User     @relation("CustomerBookings", fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, startsAt])
+  @@index([customerId, startsAt])
+  @@map("bookings")
+}
