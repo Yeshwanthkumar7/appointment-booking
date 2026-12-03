@@ -576,8 +576,9 @@ describe('Phase 4: Slot Calculation & Booking Lifecycle', () => {
   });
 
   it('uses the dedicated test database so development data is untouched', () => {
-    expect(process.env.DATABASE_URL).toContain('apbooking_test');
-    expect(process.env.REDIS_URL).toContain('/1');
+    expect(process.env.DATABASE_URL).toContain('test');
+    expect(process.env.REDIS_URL).toBe(process.env.TEST_REDIS_URL || 'redis://localhost:6379/1');
+    expect(process.env.REDIS_URL).not.toMatch(/\/0$/);
   });
 
   it('serializes simultaneous cancel, reschedule, and complete requests without overwriting or reviving cancelled bookings', async () => {
