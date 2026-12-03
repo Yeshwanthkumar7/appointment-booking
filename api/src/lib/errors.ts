@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -40,7 +40,7 @@ export function errorHandler(
       error: {
         code: 'VALIDATION_ERROR',
         message: 'Invalid request payload',
-        details: err.flatten().fieldErrors,
+        details: z.flattenError(err).fieldErrors,
       },
     });
     return;

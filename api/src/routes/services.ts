@@ -5,7 +5,7 @@ import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 
-const uuidSchema = z.string().uuid('Invalid service id');
+const uuidSchema = z.uuid('Invalid service id');
 
 const createServiceSchema = z.object({
   name: z.string().trim().min(2, 'Service name must be at least 2 characters').max(120),

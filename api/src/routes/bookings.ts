@@ -13,23 +13,23 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 
 const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 
-const uuidSchema = z.string().uuid('Invalid booking id');
+const uuidSchema = z.uuid('Invalid booking id');
 
 const createBookingSchema = z.object({
-  serviceId: z.string().uuid('serviceId must be a valid UUID'),
-  businessId: z.string().uuid('businessId must be a valid UUID').optional(),
-  startsAt: z.string().datetime({ offset: true, message: 'startsAt must be an ISO-8601 timestamp with timezone' }),
+  serviceId: z.uuid('serviceId must be a valid UUID'),
+  businessId: z.uuid('businessId must be a valid UUID').optional(),
+  startsAt: z.iso.datetime({ offset: true, message: 'startsAt must be an ISO-8601 timestamp with timezone' }),
 });
 
 const rescheduleBookingSchema = z.object({
-  startsAt: z.string().datetime({ offset: true, message: 'startsAt must be an ISO-8601 timestamp with timezone' }),
+  startsAt: z.iso.datetime({ offset: true, message: 'startsAt must be an ISO-8601 timestamp with timezone' }),
 });
 
 const listBookingsQuerySchema = z.object({
   status: z.enum([BookingStatus.confirmed, BookingStatus.cancelled, BookingStatus.completed]).optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD').optional(),
-  from: z.string().datetime({ offset: true }).optional(),
-  to: z.string().datetime({ offset: true }).optional(),
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
 });
 
 const bookingInclude = {

@@ -290,9 +290,9 @@ export function createBusinessesRouter(): Router {
 
   // Public: get open 15-minute slots for a service and local date (YYYY-MM-DD)
   const slotsQuerySchema = z.object({
-    serviceId: z.string().uuid('serviceId must be a valid UUID'),
+    serviceId: z.uuid('serviceId must be a valid UUID'),
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be in YYYY-MM-DD format'),
-    excludeBookingId: z.string().uuid('excludeBookingId must be a valid UUID').optional(),
+    excludeBookingId: z.uuid('excludeBookingId must be a valid UUID').optional(),
   });
 
   router.get('/:slug/slots', attachOptionalAuth, async (req, res, next) => {
