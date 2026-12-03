@@ -572,4 +572,85 @@ describe('Phase 4: Slot Calculation & Booking Lifecycle', () => {
     // Clean up bizAId reference check
     expect(bizAId).toBeTruthy();
   });
+
+  it('uses the dedicated test database so development data is untouched', () => {
+    expect(process.env.DATABASE_URL).toContain('apbooking_test');
+    expect(process.env.REDIS_URL).toContain('/1');
+  });
+
+  it('serializes simultaneous cancel, reschedule, and complete requests without overwriting or reviving cancelled bookings', async () => {
+    // 1. Simultaneous cancel vs complete on a past-ended booking: exactly one wins (200), loser gets 409
+    let targetDay = DateTime.now().setZone('Asia/Kolkata').plus({ days: 3 }).startOf('day');
+    if (targetDay.weekday === 7) targetDay = targetDay.plus({ days: 1 });
+    const startA = targetDay.set({ hour: 15, minute: 0 }).toUTC();
+    const endA = startA.plus({ minutes: 30 });
+
+    const b1Res = await customerA.agent
+      .post('/api/bookings')
+      .set('x-csrf-token', customerA.csrfToken)
+      .send({ serviceId: service30Id, startsAt: startA.toISO() });
+    expect(b1Res.status).toBe(201);
+    const b1Id = b1Res.body.booking.id as string;
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(endA.plus({ seconds: 10 }).toJSDate());
+    ownerA.csrfToken = (await ownerA.agent.get('/api/auth/csrf')).body.csrfToken as string;
+
+    const [cancelWinOrLose, completeWinOrLose] = await Promise.all([
+      ownerA.agent.patch(`/api/bookings/${b1Id}/cancel`).set('x-csrf-token', ownerA.csrfToken),
+      ownerA.agent.patch(`/api/bookings/${b1Id}/complete`).set('x-csrf-token', ownerA.csrfToken),
+    ]);
+
+    const statuses1 = [cancelWinOrLose.status, completeWinOrLose.status].sort((a, b) => a - b);
+    expect(statuses1).toEqual([200, 409]);
+
+    const dbAfter1 = await prisma.booking.findUnique({ where: { id: b1Id } });
+    const expectedStatus1 = cancelWinOrLose.status === 200 ? 'cancelled' : 'completed';
+    expect(dbAfter1?.status).toBe(expectedStatus1);
+    vi.useRealTimers();
+
+    // 2. Simultaneous cancel (owner) and reschedule (customer) on one confirmed booking:
+    //    never revives a cancelled booking or leaves stale times on a cancelled booking
+    const futureDay = DateTime.now().setZone('Asia/Kolkata').plus({ days: 4 }).startOf('day');
+    const safeDay = futureDay.weekday === 7 ? futureDay.plus({ days: 1 }) : futureDay;
+    const origStart = safeDay.set({ hour: 10, minute: 0 }).toUTC();
+    const newStart = safeDay.set({ hour: 12, minute: 0 }).toUTC();
+
+    const b2Res = await customerA.agent
+      .post('/api/bookings')
+      .set('x-csrf-token', customerA.csrfToken)
+      .send({ serviceId: service30Id, startsAt: origStart.toISO() });
+    expect(b2Res.status).toBe(201);
+    const b2Id = b2Res.body.booking.id as string;
+
+    ownerA.csrfToken = (await ownerA.agent.get('/api/auth/csrf')).body.csrfToken as string;
+    customerA.csrfToken = (await customerA.agent.get('/api/auth/csrf')).body.csrfToken as string;
+
+    const [ownerCancelRes, custReschedRes] = await Promise.all([
+      ownerA.agent.patch(`/api/bookings/${b2Id}/cancel`).set('x-csrf-token', ownerA.csrfToken),
+      customerA.agent
+        .patch(`/api/bookings/${b2Id}/reschedule`)
+        .set('x-csrf-token', customerA.csrfToken)
+        .send({ startsAt: newStart.toISO() }),
+    ]);
+
+    const dbAfter2 = await prisma.booking.findUnique({ where: { id: b2Id } });
+    // Owner cancel always succeeds unless it ran after reschedule (in which case both ran while confirmed -> final status is cancelled).
+    expect(ownerCancelRes.status).toBe(200);
+    expect(dbAfter2?.status).toBe('cancelled');
+    if (custReschedRes.status === 409) {
+      expect(custReschedRes.body.error.code).toBe('BOOKING_NOT_CONFIRMED');
+      expect(dbAfter2?.startsAt.toISOString()).toBe(origStart.toISO());
+    } else {
+      expect(custReschedRes.status).toBe(200);
+    }
+
+    // 3. Attempting to reschedule or complete an already-cancelled booking always fails with 409
+    const reviveResched = await customerA.agent
+      .patch(`/api/bookings/${b2Id}/reschedule`)
+      .set('x-csrf-token', customerA.csrfToken)
+      .send({ startsAt: safeDay.set({ hour: 14, minute: 0 }).toUTC().toISO() });
+    expect(reviveResched.status).toBe(409);
+    expect(reviveResched.body.error.code).toBe('BOOKING_NOT_CONFIRMED');
+  });
 });

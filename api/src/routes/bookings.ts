@@ -69,6 +69,14 @@ function isExclusionViolation(err: unknown): boolean {
   return false;
 }
 
+/**
+ * Acquires a row-level PostgreSQL lock on the booking inside a transaction so
+ * concurrent cancel, reschedule, and complete requests serialize cleanly.
+ */
+async function lockBookingRow(tx: Prisma.TransactionClient, id: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${id}::uuid FOR UPDATE`;
+}
+
 export function createBookingsRouter(): Router {
   const router = Router();
 
@@ -255,65 +263,71 @@ export function createBookingsRouter(): Router {
     }
   });
 
-  // Reschedule a booking (customer only, >= 2 hours before start, active service)
+  // Reschedule a booking (customer only, >= 2 hours before start, active service, row-locked)
   router.patch('/:id/reschedule', requireRole(Role.CUSTOMER), async (req, res, next) => {
     try {
       const id = uuidSchema.parse(req.params.id);
       const data = rescheduleBookingSchema.parse(req.body);
       const now = new Date();
 
-      const existing = await prisma.booking.findUnique({
-        where: { id },
-        include: {
-          service: true,
-          business: {
+      const booking = await prisma
+        .$transaction(async (tx) => {
+          await lockBookingRow(tx, id);
+
+          const existing = await tx.booking.findUnique({
+            where: { id },
             include: {
-              availability: {
-                select: {
-                  weekday: true,
-                  startTime: true,
-                  endTime: true,
+              service: true,
+              business: {
+                include: {
+                  availability: {
+                    select: {
+                      weekday: true,
+                      startTime: true,
+                      endTime: true,
+                    },
+                  },
                 },
               },
             },
-          },
-        },
-      });
+          });
 
-      if (!existing) {
-        throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
-      }
+          if (!existing) {
+            throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+          }
 
-      if (existing.customerId !== req.user!.id) {
-        throw new AppError(403, 'FORBIDDEN', 'You can only reschedule your own bookings');
-      }
+          if (existing.customerId !== req.user!.id) {
+            throw new AppError(403, 'FORBIDDEN', 'You can only reschedule your own bookings');
+          }
 
-      if (existing.status !== BookingStatus.confirmed) {
-        throw new AppError(400, 'BOOKING_NOT_CONFIRMED', 'Only confirmed bookings can be rescheduled');
-      }
+          if (existing.status !== BookingStatus.confirmed) {
+            throw new AppError(
+              409,
+              'BOOKING_NOT_CONFIRMED',
+              'Only confirmed bookings can be rescheduled',
+            );
+          }
 
-      if (!existing.service.active) {
-        throw new AppError(400, 'SERVICE_INACTIVE', 'Inactive services cannot be rescheduled');
-      }
+          if (!existing.service.active) {
+            throw new AppError(400, 'SERVICE_INACTIVE', 'Inactive services cannot be rescheduled');
+          }
 
-      if (existing.startsAt.getTime() - now.getTime() < TWO_HOURS_MS) {
-        throw new AppError(
-          400,
-          'RESCHEDULE_CUTOFF',
-          'Customers can only reschedule at least 2 hours before the appointment starts',
-        );
-      }
+          if (existing.startsAt.getTime() - now.getTime() < TWO_HOURS_MS) {
+            throw new AppError(
+              400,
+              'RESCHEDULE_CUTOFF',
+              'Customers can only reschedule at least 2 hours before the appointment starts',
+            );
+          }
 
-      const { startsAt, endsAt } = validateSlotWithinSchedule({
-        startsAtIso: data.startsAt,
-        timezone: existing.business.timezone,
-        durationMin: existing.service.durationMin,
-        availability: existing.business.availability,
-        now,
-      });
+          const { startsAt, endsAt } = validateSlotWithinSchedule({
+            startsAtIso: data.startsAt,
+            timezone: existing.business.timezone,
+            durationMin: existing.service.durationMin,
+            availability: existing.business.availability,
+            now,
+          });
 
-      const booking = await prisma
-        .$transaction(async (tx) => {
           const conflicting = await tx.booking.findFirst({
             where: {
               id: { not: existing.id },
@@ -352,51 +366,61 @@ export function createBookingsRouter(): Router {
     }
   });
 
-  // Cancel a booking (customer >= 2 hours before start, or business owner)
+  // Cancel a booking (customer >= 2 hours before start, or business owner, row-locked)
   router.patch('/:id/cancel', async (req, res, next) => {
     try {
       const id = uuidSchema.parse(req.params.id);
       const now = new Date();
 
-      const existing = await prisma.booking.findUnique({
-        where: { id },
-        include: {
-          business: {
-            select: {
-              id: true,
-              ownerId: true,
+      const booking = await prisma.$transaction(async (tx) => {
+        await lockBookingRow(tx, id);
+
+        const existing = await tx.booking.findUnique({
+          where: { id },
+          include: {
+            business: {
+              select: {
+                id: true,
+                ownerId: true,
+              },
             },
           },
-        },
-      });
+        });
 
-      if (!existing) {
-        throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
-      }
+        if (!existing) {
+          throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+        }
 
-      const isCustomerOwner = req.user!.role === Role.CUSTOMER && existing.customerId === req.user!.id;
-      const isBusinessOwner = req.user!.role === Role.OWNER && existing.business.ownerId === req.user!.id;
+        const isCustomerOwner =
+          req.user!.role === Role.CUSTOMER && existing.customerId === req.user!.id;
+        const isBusinessOwner =
+          req.user!.role === Role.OWNER && existing.business.ownerId === req.user!.id;
 
-      if (!isCustomerOwner && !isBusinessOwner) {
-        throw new AppError(403, 'FORBIDDEN', 'You do not have permission to cancel this booking');
-      }
+        if (!isCustomerOwner && !isBusinessOwner) {
+          throw new AppError(403, 'FORBIDDEN', 'You do not have permission to cancel this booking');
+        }
 
-      if (existing.status !== BookingStatus.confirmed) {
-        throw new AppError(400, 'BOOKING_NOT_CONFIRMED', 'Only confirmed bookings can be cancelled');
-      }
+        if (existing.status !== BookingStatus.confirmed) {
+          throw new AppError(
+            409,
+            'BOOKING_NOT_CONFIRMED',
+            'Only confirmed bookings can be cancelled',
+          );
+        }
 
-      if (isCustomerOwner && existing.startsAt.getTime() - now.getTime() < TWO_HOURS_MS) {
-        throw new AppError(
-          400,
-          'CANCEL_CUTOFF',
-          'Customers can only cancel at least 2 hours before the appointment starts',
-        );
-      }
+        if (isCustomerOwner && existing.startsAt.getTime() - now.getTime() < TWO_HOURS_MS) {
+          throw new AppError(
+            400,
+            'CANCEL_CUTOFF',
+            'Customers can only cancel at least 2 hours before the appointment starts',
+          );
+        }
 
-      const booking = await prisma.booking.update({
-        where: { id: existing.id },
-        data: { status: BookingStatus.cancelled },
-        include: bookingInclude,
+        return tx.booking.update({
+          where: { id: existing.id },
+          data: { status: BookingStatus.cancelled },
+          include: bookingInclude,
+        });
       });
 
       res.status(200).json({ booking });
@@ -405,48 +429,60 @@ export function createBookingsRouter(): Router {
     }
   });
 
-  // Mark booking as completed (business owner only, and only after endsAt)
+  // Mark booking as completed (business owner only, after endsAt, row-locked)
   router.patch('/:id/complete', requireRole(Role.OWNER), async (req, res, next) => {
     try {
       const id = uuidSchema.parse(req.params.id);
       const now = new Date();
 
-      const existing = await prisma.booking.findUnique({
-        where: { id },
-        include: {
-          business: {
-            select: {
-              id: true,
-              ownerId: true,
+      const booking = await prisma.$transaction(async (tx) => {
+        await lockBookingRow(tx, id);
+
+        const existing = await tx.booking.findUnique({
+          where: { id },
+          include: {
+            business: {
+              select: {
+                id: true,
+                ownerId: true,
+              },
             },
           },
-        },
-      });
+        });
 
-      if (!existing) {
-        throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
-      }
+        if (!existing) {
+          throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+        }
 
-      if (existing.business.ownerId !== req.user!.id) {
-        throw new AppError(403, 'FORBIDDEN', 'You can only complete bookings for your own business');
-      }
+        if (existing.business.ownerId !== req.user!.id) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'You can only complete bookings for your own business',
+          );
+        }
 
-      if (existing.status !== BookingStatus.confirmed) {
-        throw new AppError(400, 'BOOKING_NOT_CONFIRMED', 'Only confirmed bookings can be marked completed');
-      }
+        if (existing.status !== BookingStatus.confirmed) {
+          throw new AppError(
+            409,
+            'BOOKING_NOT_CONFIRMED',
+            'Only confirmed bookings can be marked completed',
+          );
+        }
 
-      if (now.getTime() < existing.endsAt.getTime()) {
-        throw new AppError(
-          400,
-          'BOOKING_NOT_ENDED',
-          'A booking can only be marked completed after its end time',
-        );
-      }
+        if (now.getTime() < existing.endsAt.getTime()) {
+          throw new AppError(
+            400,
+            'BOOKING_NOT_ENDED',
+            'A booking can only be marked completed after its end time',
+          );
+        }
 
-      const booking = await prisma.booking.update({
-        where: { id: existing.id },
-        data: { status: BookingStatus.completed },
-        include: bookingInclude,
+        return tx.booking.update({
+          where: { id: existing.id },
+          data: { status: BookingStatus.completed },
+          include: bookingInclude,
+        });
       });
 
       res.status(200).json({ booking });
