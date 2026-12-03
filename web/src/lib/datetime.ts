@@ -35,19 +35,30 @@ export function getTodayInTimezone(timezone: string): string {
   }).format(new Date());
 }
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidDateString(dateStr: string): boolean {
+  if (!DATE_ONLY_RE.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === dateStr;
+}
+
 /**
  * Adds `days` to a YYYY-MM-DD calendar string safely without browser-local timezone drift.
  */
 export function addDaysToDateString(dateStr: string, days: number): string {
+  if (!isValidDateString(dateStr)) return '';
   const [y, m, d] = dateStr.split('-').map(Number);
   const utc = new Date(Date.UTC(y, m - 1, d + days));
-  return utc.toISOString().slice(0, 10);
+  return Number.isNaN(utc.getTime()) ? '' : utc.toISOString().slice(0, 10);
 }
 
 /**
  * Returns the Monday..Sunday YYYY-MM-DD dates for the week containing `dateStr`.
  */
 export function getWeekDates(dateStr: string): string[] {
+  if (!isValidDateString(dateStr)) return [];
   const [y, m, d] = dateStr.split('-').map(Number);
   const utc = new Date(Date.UTC(y, m - 1, d));
   const dayOfWeek = utc.getUTCDay(); // 0=Sun..6=Sat
@@ -65,19 +76,22 @@ export function getWeekDates(dateStr: string): string[] {
  * Formats an ISO UTC timestamp as a local date string in the business timezone.
  */
 export function formatDateInTimezone(iso: string, timezone: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
   return new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-  }).format(new Date(iso));
+  }).format(dt);
 }
 
 /**
  * Formats a YYYY-MM-DD calendar date nicely without browser timezone shift.
  */
 export function formatCalendarDate(dateStr: string): string {
+  if (!isValidDateString(dateStr)) return 'Select a date';
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
   return new Intl.DateTimeFormat('en-US', {

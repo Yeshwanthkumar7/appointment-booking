@@ -7,12 +7,12 @@ BookFlow is a full-stack appointment scheduling platform built for **salons, cli
 ## Tech Stack
 
 - **Monorepo**: npm workspaces (`/web` and `/api`)
-- **Frontend (`/web`)**: Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4
-- **Backend (`/api`)**: Node.js, Express, TypeScript, Prisma ORM, Zod validation, Luxon (IANA timezones)
+- **Frontend (`/web`)**: Next.js 16 (App Router + `proxy.ts`), React 19, TypeScript, Tailwind CSS v4
+- **Backend (`/api`)**: Node.js, Express, TypeScript, Prisma ORM, Zod v4 validation, Luxon (IANA timezones)
 - **Database & Concurrency**: PostgreSQL 16 with `btree_gist` exclusion constraint
 - **Sessions & Background Jobs**: Redis 7, BullMQ worker process
 - **Security**: Argon2id password hashing, Redis-backed HTTP-only `SameSite=Lax` cookies, signed double-submit CSRF tokens, Helmet, IP-aware rate limiting
-- **Testing**: Vitest + Supertest against an isolated `apbooking_test` database
+- **Testing**: Vitest 5 + Supertest against an isolated `apbooking_test` database
 
 ---
 
@@ -158,8 +158,8 @@ All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) require a valid `apb_cs
    - **Booking creation & rescheduling** revalidate working hours, 15-minute alignment, past times, active service status, and overlaps inside a transaction, backed by a PostgreSQL `btree_gist` exclusion constraint (`EXCLUDE USING gist (business_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (status = 'confirmed')`) so simultaneous requests yield one `201`/`200` winner and `409 Conflict` for losers while allowing adjacent `[)` back-to-back bookings.
    - **State transitions** (`reschedule`, `cancel`, `complete`) acquire a row-level `SELECT ... FOR UPDATE` lock inside `prisma.$transaction` so simultaneous updates serialize and never revive a cancelled booking.
 3. **Same-Origin Cookie Proxy & Safe IP Rate Limiting**:
-   - Next.js `rewrites` proxy `/api/:path*` to the Express API so `httpOnly`, `SameSite=Lax` cookies stay first-party.
-   - `web/src/middleware.ts` strips untrusted headers and stamps `INTERNAL_PROXY_SECRET`. Express disables blind `trust proxy` and uses `resolveClientIp()` to read the rightmost client IP from `X-Forwarded-For` only when `INTERNAL_PROXY_SECRET` matches, preventing header spoofing while keeping per-user rate limits behind the proxy.
+   - Next.js `proxy.ts` (`NextResponse.rewrite`) and `next.config.ts` proxy `/api/:path*` to the Express API at runtime so `httpOnly`, `SameSite=Lax` cookies stay first-party and `API_INTERNAL_URL` can be configured per environment after build.
+   - `web/src/proxy.ts` strips untrusted headers and stamps `INTERNAL_PROXY_SECRET` plus `x-forwarded-client-ip`. Express disables blind `trust proxy` and uses `resolveClientIp()` so direct callers cannot spoof headers while users behind Next.js and hosting load balancers retain isolated rate-limit buckets.
 4. **Resilient Queueing & Idempotent Reminders**:
    - Booking mutations commit to PostgreSQL first and enqueue BullMQ jobs in a non-blocking `try/catch` so temporary Redis/email failures never block bookings.
    - Reminder jobs carry `expectedStartsAt`, re-verify `status === 'confirmed'` and start time in PostgreSQL, cancel/replace deterministic `reminder-<bookingId>` jobs on reschedule/cancel, and run a periodic recovery sweep.

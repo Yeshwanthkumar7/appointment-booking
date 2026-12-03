@@ -399,7 +399,9 @@ function BusinessBookingView() {
                   min={getTodayInTimezone(business.timezone)}
                   value={selectedDate}
                   onChange={(e) => {
-                    setSelectedDate(e.target.value);
+                    const nextDate = e.target.value;
+                    if (!nextDate) return;
+                    setSelectedDate(nextDate);
                     setSelectedSlot(null);
                     setSlotsLoading(true);
                     setBookingNotice(null);

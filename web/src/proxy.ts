@@ -28,6 +28,7 @@ function extractClientIp(request: NextRequest): string | null {
 export function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   const proxySecret = process.env.INTERNAL_PROXY_SECRET;
+  const apiInternalUrl = process.env.API_INTERNAL_URL || 'http://localhost:4000';
 
   // Strip any client-supplied internal headers before stamping trusted proxy headers
   requestHeaders.delete('x-internal-proxy-secret');
@@ -41,7 +42,9 @@ export function proxy(request: NextRequest) {
     }
   }
 
-  return NextResponse.next({
+  const targetUrl = new URL(`${request.nextUrl.pathname}${request.nextUrl.search}`, apiInternalUrl);
+
+  return NextResponse.rewrite(targetUrl, {
     request: {
       headers: requestHeaders,
     },

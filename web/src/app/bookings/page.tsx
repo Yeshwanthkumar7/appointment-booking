@@ -421,7 +421,11 @@ export default function MyBookingsPage() {
                   const nextDate = e.target.value;
                   setReschedDate(nextDate);
                   setSelectedNewSlot(null);
-                  void loadRescheduleSlots(reschedTarget, nextDate);
+                  if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+                    void loadRescheduleSlots(reschedTarget, nextDate);
+                  } else {
+                    setReschedSlots([]);
+                  }
                 }}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900"
               />

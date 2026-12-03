@@ -61,10 +61,24 @@ Configure these securely in your hosting provider's secret manager (never commit
 ## 3. Production Security Checklist
 
 - Serve both Web and API over **HTTPS** so `HttpOnly; SameSite=Lax; Secure` session and CSRF cookies are encrypted in transit.
-- Keep `API` private (VPC/internal network) or behind a firewall if possible; even if reachable publicly, `INTERNAL_PROXY_SECRET` prevents `X-Forwarded-For` rate-limit spoofing.
+- `api/src/config/env.ts` (`parseEnv`) automatically rejects known placeholder secrets from `.env.example` and rejects `SESSION_SECRET === CSRF_SECRET` when `NODE_ENV=production`.
+- `web/src/proxy.ts` dynamically resolves `API_INTERNAL_URL` at request time (using `NextResponse.rewrite`) and stamps `x-internal-proxy-secret` + `x-forwarded-client-ip` after stripping untrusted client headers, so client IP rate limiting works even when an external hosting load balancer sits between Next.js and Express.
+- Keep `API` private (VPC/internal network) or behind a firewall if possible; even if reachable publicly, `INTERNAL_PROXY_SECRET` prevents `X-Forwarded-For` / `x-forwarded-client-ip` rate-limit spoofing.
 - Verify PostgreSQL role permissions allow `CREATE EXTENSION IF NOT EXISTS btree_gist;` when running the initial migrations (managed PostgreSQL providers like Neon, Supabase, Render, and Railway support `btree_gist`).
 - Do **not** run `npm run db:seed` in production (it explicitly throws when `NODE_ENV=production`).
 - Add a real SMTP/API mail transport (Nodemailer, Resend, Postmark, or SES) and configure SPF/DKIM/DMARC DNS records for your domain before enabling live user sign-ups.
+
+---
+
+### Safe Demo Data Strategy in Production (Without Public Privileged Passwords)
+
+Never seed an `OWNER` (or admin) account with a hardcoded or publicly documented password in production:
+
+1. **Operator-Provisioned Showcase Account (Recommended for Portfolio Demos)**:
+   - Provision the showcase owner via a one-off bootstrap script or environment-injected credentials (`DEMO_OWNER_EMAIL` + a high-entropy random password generated at deploy time via `crypto.randomBytes(24).toString('base64url')`), or create the owner via `/register` with your private email/password.
+   - Public visitors can still browse the showcase business, view services, and inspect live 15-minute slots **without logging in**, or register their own customer account to test booking.
+2. **Scoped, Ephemeral Customer Demo (If One-Click Demo Login Is Wanted)**:
+   - If you add a one-click demo button later, gate it behind `ENABLE_PUBLIC_DEMO=true`, restrict it strictly to a `CUSTOMER` role (or a dedicated isolated sandbox business with rate limiting and scheduled reset/cleanup), and generate per-session/per-sandbox credentials rather than sharing a single privileged `OWNER` password across visitors.
 
 ---
 

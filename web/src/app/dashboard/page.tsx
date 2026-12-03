@@ -262,7 +262,9 @@ export default function OwnerDashboardPage() {
                   id="owner-date"
                   type="date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
+                  }}
                   className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
                 />
               </div>
